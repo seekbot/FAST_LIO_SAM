@@ -4,13 +4,15 @@
 
 ## This fork
 
-A ROS 1 reference of upstream `757d122` for a later ROS 2 port. The estimator code is upstream's; the
-fork only adds what is needed to build and replay it reproducibly.
+A ROS 1 reference of upstream `757d122` and its ROS 2 Kilted port (in progress on `ros2`). The
+estimator code is upstream's; the fork only adds what is needed to build and replay it reproducibly,
+and the port changes only the ROS layer.
 
 | Ref | What |
 |---|---|
 | tag `ros1-upstream-reference` | upstream code plus the additions below, before any cleanup |
 | branch `ros1-ref` | the same code after cleanup and translation; the binary is unchanged (identical SHA-256) |
+| branch `ros2` | the ROS 2 Kilted port of `ros1-ref` (in progress, see "ROS 2 port") |
 
 **Added:**
 
@@ -20,7 +22,7 @@ fork only adds what is needed to build and replay it reproducibly.
 | `docker/reference_env.cmake` | two CMake fixes for building upstream unmodified on Melodic (GeographicLib module path, `Boost::timer`), loaded with `-DCMAKE_PROJECT_fast_lio_sam_INCLUDE` |
 | `FAST_LIO_SAM/config/husky_sim.yaml`, `launch/mapping_husky_sim.launch` | simulated Husky with a Velodyne VLP-16 in Gazebo, derived from `velodyne16`; sim time on |
 | `tools/adapt_sim_bag.py` | converts a Gazebo rosbag2 recording into ROS 1 and ROS 2 bags upstream can read (drops invalid points; variant A adds a per-point `time` field, variant B leaves it out); the source bag stays unchanged |
-| `COLCON_IGNORE` | keeps this ROS 1 package out of a ROS 2 colcon workspace |
+| `COLCON_IGNORE` | keeps this ROS 1 package out of a ROS 2 colcon workspace (removed on `ros2`) |
 
 **Removed** (still in upstream at `757d122`): the committed `build/` tree, `Log/` data files, `doc/`
 with FAST-LIO's README, and the launch, config and RViz files for other sensors. `Log/` and `PCD/`
@@ -52,6 +54,44 @@ the first scan; with the default 0.2 s, the first scan can be lost and the run s
 | U5 | a loop accepted after the last keyframe is never inserted into the graph |
 | U6 | shared loop queues, keyframe poses and clouds are accessed without a common lock |
 | U7 | messages published before the subscriber connects are lost (startup scan loss) |
+
+## ROS 2 port (branch `ros2`, in progress)
+
+Behaviour-preserving migration of the ROS layer to ROS 2 Kilted: estimation mathematics and code
+structure stay as upstream wrote them; every intentional difference is listed below. A later
+restructuring into a multi-threaded rclcpp component is a separate phase.
+
+**Environment:** the ROS 2 Kilted image of the parent workspace, unchanged: GTSAM 4.3.0 (Debian
+package `ros-kilted-gtsam` 4.3.1-4, TBB on), Eigen 3.4.0, PCL 1.14.0, Boost 1.83, gcc 13.3.0,
+CMake 3.28.3. Results therefore differ from the ROS 1 reference by the port and these library
+versions together.
+
+**Status:**
+
+| Step | Content | State |
+|---|---|---|
+| 1 | ament `package.xml` and `CMakeLists.txt`, message and service generation, `ikd_Tree` | done |
+| 2–7 | preprocessing, IMU and common code, `laserMapping` (parameters, topics, services, TF, main loop, threads), launch and config | open |
+| 8 | lock the data shared by the main and loop threads (U6) | open |
+
+**Differences from `ros1-ref` so far:**
+
+| | Difference | Why |
+|---|---|---|
+| D1 | C++17 instead of C++14 | rclcpp needs it |
+| D4 | service types `SaveMap` and `SavePose` (were `save_map`, `save_pose`); service names and fields unchanged | ROS 2 interface names must be CamelCase |
+| D5 | no Python link, no `matplotlibcpp.h` search | the header is included nowhere |
+
+Build settings are otherwise upstream's: its `CMAKE_BUILD_TYPE "Realese"` matches no build type, so
+the code is compiled with `-O3` and without `NDEBUG` whatever colcon passes, as in ROS 1.
+
+**Build** (inside the workspace container, in `~/ws`):
+
+```shell
+colcon build --packages-select fast_lio_sam
+source install/setup.bash
+ros2 interface show fast_lio_sam/srv/SaveMap
+```
 
 ## Front_end : fastlio2      Back_end : lio_sam
 
