@@ -1293,8 +1293,8 @@ bool KD_TREE::point_cmp_y(PointType a, PointType b) { return a.y < b.y;}
 bool KD_TREE::point_cmp_z(PointType a, PointType b) { return a.z < b.z;}
 
 /**
- * @brief 删除当前所有的点云缓存，根据输入的点云，重新构造ikdtree
- * @param point_cloud 输入的点云
+ * @brief delete all buffered points and rebuild the ikdtree from the input cloud
+ * @param point_cloud input cloud
  */
 void KD_TREE::reconstruct(PointVector point_cloud){
     Delete_Storage_Disabled = true;

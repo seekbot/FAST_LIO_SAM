@@ -24,7 +24,7 @@
 #include <geometry_msgs/Vector3.h>
 #include "use-ikfom.hpp"
 
-#include <GeographicLib/LocalCartesian.hpp>                 //  调用GeographicLib库
+#include <GeographicLib/LocalCartesian.hpp>                 // uses the GeographicLib library
 
 class GnssProcess
 {
@@ -87,7 +87,7 @@ GnssProcess::GnssProcess()
 
 GnssProcess::~GnssProcess() {}
 
-// 初始化原点， WGS84 -> ENU   ???  调试结果好像是 NED 北东地
+// initialise the origin, WGS84 -> ENU ??? debugging suggests it is actually NED (north east down)
 void GnssProcess::InitOriginPosition(double latitude, double longitude, double altitude)
 {
     geo_converter.Reset(latitude, longitude, altitude);
@@ -97,7 +97,7 @@ void GnssProcess::InitOriginPosition(double latitude, double longitude, double a
     origin_altitude = altitude;
 }
 
-// 获取更新后的ENU坐标
+// get the updated ENU coordinates
 void GnssProcess::UpdateXYZ(double latitude, double longitude, double altitude) {
     geo_converter.Forward(latitude, longitude, altitude, local_E, local_N, local_U);
 }

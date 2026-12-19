@@ -82,7 +82,7 @@ struct dyn_share_datastruct
 	bool valid;
 	bool converge;
 	Eigen::Matrix<T, Eigen::Dynamic, 1> z;
-	Eigen::Matrix<T, Eigen::Dynamic, 1> h; // estimate measurement (h) 残差
+	Eigen::Matrix<T, Eigen::Dynamic, 1> h; // estimate measurement (h), residual
 	Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic> h_v;
 	Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic> h_x; // partial differention matrices
 	Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic> R;
@@ -102,7 +102,7 @@ struct dyn_runtime_share_datastruct
 	Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic> R;
 };
 
-//状态量，噪声，输入状态量
+// state, noise, input
 template<typename state, int process_noise_dof, typename input = state, typename measurement=state, int measurement_noise_dof=0>
 class esekf{
 
@@ -379,7 +379,7 @@ public:
 		P_ = xp * P_ * xp.transpose() + (f_w1 * dt) * Q * (f_w1 * dt).transpose();
 	#else
 		F_x1 += f_x_final * dt;
-		P_ = (F_x1) * P_ * (F_x1).transpose() + (dt * f_w_final) * Q * (dt * f_w_final).transpose();//更新协方差矩阵
+		P_ = (F_x1) * P_ * (F_x1).transpose() + (dt * f_w_final) * Q * (dt * f_w_final).transpose();// update the covariance matrix
 	#endif
 	}
 
@@ -1624,7 +1624,7 @@ public:
 		dyn_share.converge = true;
 		int t = 0;
 
-        //获取上一次的状态和协方差矩阵
+        // get the previous state and covariance matrix
 		state x_propagated = x_;
 		cov P_propagated = P_;
 		int dof_Measurement; 
@@ -1636,7 +1636,7 @@ public:
 		for(int i=-1; i<maximum_iter; i++)
 		{
 			dyn_share.valid = true;	
-			h_dyn_share(x_, dyn_share); //计算残差与雅可比
+			h_dyn_share(x_, dyn_share); // compute the residual and Jacobian
 
 			if(! dyn_share.valid)
 			{
@@ -1650,16 +1650,16 @@ public:
 				Eigen::Matrix<scalar_type, Eigen::Dynamic, 12> h_x_ = dyn_share.h_x; // partial differention matrices
 			#endif
 			double solve_start = omp_get_wtime();
-			dof_Measurement = h_x_.rows(); // 观测方程个数m
+			dof_Measurement = h_x_.rows(); // number of measurement equations m
 			vectorized_state dx;
-			x_.boxminus(dx, x_propagated); //获取误差dx
+			x_.boxminus(dx, x_propagated); // get the error dx
 			dx_new = dx;
 			
 			
-			// 迭代过程不更新协方差矩阵，迭代后更新
+			// the covariance is not updated during the iterations, only after them
 			P_ = P_propagated;
 
-            //更新协方差矩阵的传播,更新dx_new
+            // covariance propagation update, update dx_new
 			Matrix<scalar_type, 3, 3> res_temp_SO3;
 			MTK::vect<3, scalar_type> seg_SO3;
 			for (std::vector<std::pair<int, int> >::iterator it = x_.SO3_state.begin(); it != x_.SO3_state.end(); it++) {
@@ -1716,7 +1716,7 @@ public:
 			}
 			*/
 
-            // 如果状态量维度大于观测方程 n > m，不满秩
+            // if the state dimension exceeds the number of measurement equations, n > m, not full rank
 			if(n > dof_Measurement)
 			{
 			//#ifdef USE_sparse
@@ -1740,9 +1740,9 @@ public:
 				h_x_cur.col(11) = h_x_.col(11);
 				*/
 
-                // 重新计算增益矩阵K
+                // recompute the gain matrix K
 				Matrix<scalar_type, Eigen::Dynamic, Eigen::Dynamic> K_ = P_ * h_x_cur.transpose() * (h_x_cur * P_ * h_x_cur.transpose()/R + Eigen::Matrix<double, Dynamic, Dynamic>::Identity(dof_Measurement, dof_Measurement)).inverse()/R;
-				K_h = K_ * dyn_share.h; // K × h
+				K_h = K_ * dyn_share.h; // K * h
 				K_x = K_ * h_x_cur; // K * H
 			//#else
 			//	K_= P_ * h_x.transpose() * (h_x * P_ * h_x.transpose() + h_v * R * h_v.transpose()).inverse();
@@ -1807,7 +1807,7 @@ public:
 				*/
 				cov P_inv = P_temp.inverse(); // (H_T_H + P^-1)^-1
 				//std::cout << "line 1781" << std::endl;
-				K_h = P_inv. template block<n, 12>(0, 0) * h_x_.transpose() * dyn_share.h; // (H_T_H + P^-1)^-1 * H^T * h(残差) = K * h
+				K_h = P_inv. template block<n, 12>(0, 0) * h_x_.transpose() * dyn_share.h; // (H_T_H + P^-1)^-1 * H^T * h (residual) = K * h
 				//std::cout << "line 1780" << std::endl;
 				//cov HTH_cur = cov::Zero();
 				//HTH_cur. template block<12, 12>(0, 0) = HTH;
@@ -1818,9 +1818,9 @@ public:
 			}
 
 			//K_x = K_ * h_x_;
-			Matrix<scalar_type, n, 1> dx_ = K_h + (K_x - Matrix<scalar_type, n, n>::Identity()) * dx_new; //误差增量后验 K*h + (K*H - I) dx
+			Matrix<scalar_type, n, 1> dx_ = K_h + (K_x - Matrix<scalar_type, n, n>::Identity()) * dx_new; // posterior error increment K*h + (K*H - I) dx
 			state x_before = x_;
-			x_.boxplus(dx_); //根据计算得到的误差增量后验，更新状态量
+			x_.boxplus(dx_); // update the state with the computed posterior error increment
 			dyn_share.converge = true;
 			for(int i = 0; i < n ; i++)
 			{
@@ -1837,7 +1837,7 @@ public:
 				dyn_share.converge = true;
 			}
 
-            // 最后一次迭代更新协方差矩阵
+            // update the covariance matrix in the last iteration
 			if(t > 1 || i == maximum_iter - 1)
 			{
 				L_ = P_;
