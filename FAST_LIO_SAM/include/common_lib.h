@@ -5,11 +5,11 @@
 #include <Eigen/Eigen>
 #include <pcl/point_types.h>
 #include <pcl/point_cloud.h>
-#include <fast_lio_sam/Pose6D.h>
-#include <sensor_msgs/Imu.h>
-#include <nav_msgs/Odometry.h>
-#include <tf/transform_broadcaster.h>
-#include <eigen_conversions/eigen_msg.h>
+#include <cmath>
+#include <builtin_interfaces/msg/time.hpp>
+#include <fast_lio_sam/msg/pose6_d.hpp>
+#include <sensor_msgs/msg/imu.hpp>
+#include <nav_msgs/msg/odometry.hpp>
 
 using namespace std;
 using namespace Eigen;
@@ -33,7 +33,7 @@ using namespace Eigen;
 #define STD_VEC_FROM_EIGEN(mat)  vector<decltype(mat)::Scalar> (mat.data(), mat.data() + mat.rows() * mat.cols())
 #define DEBUG_FILE_DIR(name)     (string(string(ROOT_DIR) + "Log/"+ name))
 
-typedef fast_lio_sam::Pose6D Pose6D;
+typedef fast_lio_sam::msg::Pose6D Pose6D;
 typedef pcl::PointXYZINormal PointType;
 typedef pcl::PointCloud<PointType> PointCloudXYZI;
 typedef vector<PointType, Eigen::aligned_allocator<PointType>>  PointVector;
@@ -63,7 +63,7 @@ struct MeasureGroup     // Lidar data and imu dates for the curent process
     double lidar_beg_time; // lidar data begin time in the MeasureGroup
     double lidar_end_time; // lidar data end time in the MeasureGroup
     PointCloudXYZI::Ptr lidar;
-    deque<sensor_msgs::Imu::ConstPtr> imu;
+    deque<sensor_msgs::msg::Imu::ConstSharedPtr> imu;
 };
 
 struct StatesGroup
@@ -164,6 +164,23 @@ template<typename T>
 T deg2rad(T degrees)
 {
   return degrees * PI_M / 180.0;
+}
+
+// [s] stamp to seconds with ROS 1's ros::Time::toSec() arithmetic
+inline double StampToSec(const builtin_interfaces::msg::Time &stamp)
+{
+    return static_cast<double>(stamp.sec) + 1e-9 * static_cast<double>(stamp.nanosec);
+}
+
+// seconds to stamp with ROS 1's ros::Time::fromSec() arithmetic (floor, then round the rest)
+inline builtin_interfaces::msg::Time SecToStamp(const double t)
+{
+    const int64_t sec = static_cast<int64_t>(std::floor(t));
+    const uint32_t nsec = static_cast<uint32_t>(std::round((t - sec) * 1e9));
+    builtin_interfaces::msg::Time stamp;
+    stamp.sec = static_cast<int32_t>(sec + nsec / 1000000000u);
+    stamp.nanosec = nsec % 1000000000u;
+    return stamp;
 }
 
 template<typename T>

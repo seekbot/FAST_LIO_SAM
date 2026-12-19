@@ -72,7 +72,8 @@ versions together.
 |---|---|---|
 | 1 | ament `package.xml` and `CMakeLists.txt`, message and service generation, `ikd_Tree` | done |
 | 2 | preprocessing (`preprocess`): ROS 2 cloud type, Livox handler removed | done |
-| 3–7 | IMU and common code, `laserMapping` (parameters, topics, services, TF, main loop, threads), launch and config | open |
+| 3 | IMU and common code (`IMU_Processing.hpp`, `common_lib.h`): ROS 2 types, stamp conversion with ROS 1's arithmetic | done |
+| 4–7 | `laserMapping` (parameters, topics, services, TF, main loop, threads), launch and config | open |
 | 8 | lock the data shared by the main and loop threads (U6) | open |
 
 **Differences from `ros1-ref` so far:**
@@ -83,6 +84,7 @@ versions together.
 | D2 | Livox input removed (`avia_handler` and its `process` overload); `lidar_type` 1 will be refused when the node starts | no Livox message package in the Kilted image |
 | D4 | service types `SaveMap` and `SavePose` (were `save_map`, `save_pose`); service names and fields unchanged | ROS 2 interface names must be CamelCase |
 | D5 | no Python link, no `matplotlibcpp.h` search | the header is included nowhere |
+| D8 | stamps converted by `StampToSec` / `SecToStamp` in `common_lib.h`, which copy ROS 1's `toSec()` / `fromSec()` arithmetic (identical on 565,567 test values); `ROS_ASSERT` becomes `assert` (active, as upstream builds without `NDEBUG`) | rclcpp's own `seconds()` differs from ROS 1 in the last bit for 24.6 % of random stamps |
 
 Build settings are otherwise upstream's: its `CMAKE_BUILD_TYPE "Realese"` matches no build type, so
 the code is compiled with `-O3` and without `NDEBUG` whatever colcon passes, as in ROS 1.
