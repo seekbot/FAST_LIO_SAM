@@ -40,6 +40,9 @@ set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${OpenMP_CXX_FLAGS}")
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS}   ${OpenMP_C_FLAGS}")
 
 find_package(ament_cmake REQUIRED)
+find_package(rclcpp REQUIRED)
+find_package(sensor_msgs REQUIRED)
+find_package(pcl_conversions REQUIRED)
 find_package(rosidl_default_generators REQUIRED)
 find_package(Eigen3 REQUIRED)
 find_package(PCL REQUIRED)
@@ -58,5 +61,11 @@ rosidl_generate_interfaces(${PROJECT_NAME}
 )
 
 add_library(ikd_Tree include/ikd-Tree/ikd_Tree.cpp)
+add_library(preprocess src/preprocess.cpp)
+target_link_libraries(preprocess
+  rclcpp::rclcpp
+  ${sensor_msgs_TARGETS}
+  pcl_conversions::pcl_conversions
+)
 
 ament_package()

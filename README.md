@@ -71,7 +71,8 @@ versions together.
 | Step | Content | State |
 |---|---|---|
 | 1 | ament `package.xml` and `CMakeLists.txt`, message and service generation, `ikd_Tree` | done |
-| 2–7 | preprocessing, IMU and common code, `laserMapping` (parameters, topics, services, TF, main loop, threads), launch and config | open |
+| 2 | preprocessing (`preprocess`): ROS 2 cloud type, Livox handler removed | done |
+| 3–7 | IMU and common code, `laserMapping` (parameters, topics, services, TF, main loop, threads), launch and config | open |
 | 8 | lock the data shared by the main and loop threads (U6) | open |
 
 **Differences from `ros1-ref` so far:**
@@ -79,6 +80,7 @@ versions together.
 | | Difference | Why |
 |---|---|---|
 | D1 | C++17 instead of C++14 | rclcpp needs it |
+| D2 | Livox input removed (`avia_handler` and its `process` overload); `lidar_type` 1 will be refused when the node starts | no Livox message package in the Kilted image |
 | D4 | service types `SaveMap` and `SavePose` (were `save_map`, `save_pose`); service names and fields unchanged | ROS 2 interface names must be CamelCase |
 | D5 | no Python link, no `matplotlibcpp.h` search | the header is included nowhere |
 
