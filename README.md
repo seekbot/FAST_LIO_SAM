@@ -2,6 +2,57 @@
 
 > **Translated.** In this fork the README, `CHANGELOG.md` and all code comments were translated from Chinese to English; the code itself is unchanged by the translation. The original text is in upstream [kahowang/FAST_LIO_SAM](https://github.com/kahowang/FAST_LIO_SAM) at commit `757d122`.
 
+## This fork
+
+A ROS 1 reference of upstream `757d122` for a later ROS 2 port. The estimator code is upstream's; the
+fork only adds what is needed to build and replay it reproducibly.
+
+| Ref | What |
+|---|---|
+| tag `ros1-upstream-reference` | upstream code plus the additions below, before any cleanup |
+| branch `ros1-ref` | the same code after cleanup and translation; the binary is unchanged (identical SHA-256) |
+
+**Added:**
+
+| Path | What |
+|---|---|
+| `docker/melodic.Dockerfile` | ROS 1 Melodic image: GTSAM 4.0.3 (borglab PPA), PCL 1.8.1, Eigen 3.3.4, gcc 7.5, Livox SDK and driver (only its `CustomMsg` type is used) |
+| `docker/reference_env.cmake` | two CMake fixes for building upstream unmodified on Melodic (GeographicLib module path, `Boost::timer`), loaded with `-DCMAKE_PROJECT_fast_lio_sam_INCLUDE` |
+| `FAST_LIO_SAM/config/husky_sim.yaml`, `launch/mapping_husky_sim.launch` | simulated Husky with a Velodyne VLP-16 in Gazebo, derived from `velodyne16`; sim time on |
+| `tools/adapt_sim_bag.py` | converts a Gazebo rosbag2 recording into ROS 1 and ROS 2 bags upstream can read (drops invalid points; variant A adds a per-point `time` field, variant B leaves it out); the source bag stays unchanged |
+| `COLCON_IGNORE` | keeps this ROS 1 package out of a ROS 2 colcon workspace |
+
+**Removed** (still in upstream at `757d122`): the committed `build/` tree, `Log/` data files, `doc/`
+with FAST-LIO's README, and the launch, config and RViz files for other sensors. `Log/` and `PCD/`
+stay as empty directories because the node writes into them.
+
+**Build and replay** (from the repository root):
+
+```shell
+docker build -f docker/melodic.Dockerfile -t fast_lio_sam_ref:melodic .
+docker run --rm -it -v $PWD/FAST_LIO_SAM:/home/dev/ws/src/fast_lio_sam fast_lio_sam_ref:melodic
+# inside the container, in ~/ws
+catkin_make -DCMAKE_PROJECT_fast_lio_sam_INCLUDE=/opt/fast_lio_sam_ref/reference_env.cmake
+source devel/setup.bash
+roslaunch fast_lio_sam mapping_husky_sim.launch
+rosbag play --clock -k -d 2 <adapted bag>    # second shell
+```
+
+Start the player only after the node runs. The 2 s delay (`-d 2`) lets the subscriber connect before
+the first scan; with the default 0.2 s, the first scan can be lost and the run starts one scan later.
+
+**Upstream behaviour kept as is** (tracked, not fixed in this reference):
+
+| | Behaviour |
+|---|---|
+| U1 | `/save_pose` always returns `success: False`; the files are written anyway |
+| U2 | the loop thread and the main loop sleep in sim time, so they stall when the clock stops |
+| U3 | the map is not saved at exit (the call is commented out); use `/save_map` |
+| U4 | the node can need SIGTERM at shutdown |
+| U5 | a loop accepted after the last keyframe is never inserted into the graph |
+| U6 | shared loop queues, keyframe poses and clouds are accessed without a common lock |
+| U7 | messages published before the subscriber connects are lost (startup scan loss) |
+
 ## Front_end : fastlio2      Back_end : lio_sam
 
 <p align='center'>
