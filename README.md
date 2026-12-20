@@ -73,7 +73,8 @@ versions together.
 | 1 | ament `package.xml` and `CMakeLists.txt`, message and service generation, `ikd_Tree` | done |
 | 2 | preprocessing (`preprocess`): ROS 2 cloud type, Livox handler removed | done |
 | 3 | IMU and common code (`IMU_Processing.hpp`, `common_lib.h`): ROS 2 types, stamp conversion with ROS 1's arithmetic | done |
-| 4–7 | `laserMapping` (parameters, topics, services, TF, main loop, threads), launch and config | open |
+| 4–6 | `laserMapping`: parameters, topics, services, TF, executor and main loop, shutdown; extrinsic checks; GNSS as a build option; CMake executable and install | done |
+| 7 | launch file and ROS 2 parameter file | open |
 | 8 | lock the data shared by the main and loop threads (U6) | open |
 
 **Differences from `ros1-ref` so far:**
@@ -81,10 +82,19 @@ versions together.
 | | Difference | Why |
 |---|---|---|
 | D1 | C++17 instead of C++14 | rclcpp needs it |
-| D2 | Livox input removed (`avia_handler` and its `process` overload); `lidar_type` 1 will be refused when the node starts | no Livox message package in the Kilted image |
+| D2 | Livox input removed (`avia_handler`, its `process` overload, `livox_pcl_cbk`); `lidar_type` 1 is refused when the node starts (exit 1) | no Livox message package in the Kilted image |
+| D3 | GNSS input behind the CMake option `FAST_LIO_SAM_GNSS` (default `OFF`); with it on, GeographicLib is needed (Ubuntu's find module in `/usr/share/cmake/geographiclib`); the GNSS parameters are declared either way | GeographicLib is not in the image |
 | D4 | service types `SaveMap` and `SavePose` (were `save_map`, `save_pose`); service names and fields unchanged | ROS 2 interface names must be CamelCase |
-| D5 | no Python link, no `matplotlibcpp.h` search | the header is included nowhere |
+| D5 | no Python link, no `matplotlibcpp.h` search, no `#include <Python.h>` | nothing uses them |
+| D6 | one `SingleThreadedExecutor` with `spin_some()` in the main loop; both loops sleep on wall-clock rates (`rclcpp::WallRate`) | ROS 2 API; loops and services no longer stall when the bag clock stops (U2) |
 | D8 | stamps converted by `StampToSec` / `SecToStamp` in `common_lib.h`, which copy ROS 1's `toSec()` / `fromSec()` arithmetic (identical on 565,567 test values); `ROS_ASSERT` becomes `assert` (active, as upstream builds without `NDEBUG`) | rclcpp's own `seconds()` differs from ROS 1 in the last bit for 24.6 % of random stamps |
+| D9 | publishers and subscribers keep upstream's topics and depths (reliable, volatile) | match the recorded bag's QoS |
+| D10 | parameter names with `.` instead of `/` (`common.lid_topic`), read once at start by `declare_parameter` | ROS 2 parameter naming |
+| D11 | TF through `tf2_ros::TransformBroadcaster` created on the node | `tf` does not exist in ROS 2 |
+| D13 | `ikd_Tree` and `preprocess` installed as shared libraries next to the executable | ROS 2 runs from the install space |
+| D14 | ROS handles released and `rclcpp::shutdown()` called on every exit path | otherwise the process aborts in Zenoh after `main` returns |
+| D15 | GNSS extrinsics read only with GNSS on, after the checks below | upstream read past empty vectors when not configured |
+| D16 | LiDAR–IMU extrinsics (`mapping.extrinsic_T`, `mapping.extrinsic_R`) checked: 3 and 9 finite values, max\|RᵀR − I\| ≤ 10⁻³ and \|det R − 1\| ≤ 10⁻³ (`kRotationTolerance`); missing or invalid values stop the node with an error, never replaced by identity or zero | same out-of-bounds read as D15 when the parameter is missing |
 
 Build settings are otherwise upstream's: its `CMAKE_BUILD_TYPE "Realese"` matches no build type, so
 the code is compiled with `-O3` and without `NDEBUG` whatever colcon passes, as in ROS 1.
@@ -95,7 +105,17 @@ the code is compiled with `-O3` and without `NDEBUG` whatever colcon passes, as 
 colcon build --packages-select fast_lio_sam
 source install/setup.bash
 ros2 interface show fast_lio_sam/srv/SaveMap
+# GNSS input (needs libgeographiclib-dev, not in the image):
+# colcon build --packages-select fast_lio_sam --cmake-args -DFAST_LIO_SAM_GNSS=ON
 ```
+
+**Known issues (measured on `smoke_loop_A`):**
+- Against the ROS 1 reference the poses differ by up to 76 mm and 0.97° (first filter state identical,
+  second differs in the 6th digit). Cause unresolved; investigated before any attribution.
+- Run to run, 8 of 9 replays are bit-identical; one differed from 49.5 s by 15 mm, 0.43° and one
+  more keyframe. Cause unresolved (loop-thread timing is one candidate); checked with the U6 step.
+- Log text kept from upstream, including the typo `ISMA2 Update` (fixed later, with the comparison
+  scripts).
 
 ## Front_end : fastlio2      Back_end : lio_sam
 

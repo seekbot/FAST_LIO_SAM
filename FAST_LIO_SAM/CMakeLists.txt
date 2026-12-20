@@ -43,9 +43,25 @@ find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(pcl_conversions REQUIRED)
+find_package(std_msgs REQUIRED)
+find_package(geometry_msgs REQUIRED)
+find_package(nav_msgs REQUIRED)
+find_package(visualization_msgs REQUIRED)
+find_package(tf2 REQUIRED)
+find_package(tf2_ros REQUIRED)
+find_package(tf2_geometry_msgs REQUIRED)
 find_package(rosidl_default_generators REQUIRED)
 find_package(Eigen3 REQUIRED)
 find_package(PCL REQUIRED)
+
+find_package( GTSAMCMakeTools )
+find_package(GTSAM REQUIRED QUIET)
+
+option(FAST_LIO_SAM_GNSS "Build the GNSS input (needs GeographicLib)" OFF)
+if(FAST_LIO_SAM_GNSS)
+  list(APPEND CMAKE_MODULE_PATH /usr/share/cmake/geographiclib)
+  find_package(GeographicLib REQUIRED)
+endif()
 
 message(Eigen: ${EIGEN3_INCLUDE_DIR})
 
@@ -67,5 +83,32 @@ target_link_libraries(preprocess
   ${sensor_msgs_TARGETS}
   pcl_conversions::pcl_conversions
 )
+
+add_executable(fastlio_sam_mapping src/laserMapping.cpp)
+rosidl_get_typesupport_target(cpp_typesupport_target ${PROJECT_NAME} rosidl_typesupport_cpp)
+target_link_libraries(fastlio_sam_mapping
+  ${PCL_LIBRARIES}
+  ikd_Tree
+  preprocess
+  gtsam
+  "${cpp_typesupport_target}"
+  rclcpp::rclcpp
+  ${std_msgs_TARGETS}
+  ${geometry_msgs_TARGETS}
+  ${nav_msgs_TARGETS}
+  ${sensor_msgs_TARGETS}
+  ${visualization_msgs_TARGETS}
+  tf2::tf2
+  tf2_ros::tf2_ros
+  tf2_geometry_msgs::tf2_geometry_msgs
+  pcl_conversions::pcl_conversions
+)
+if(FAST_LIO_SAM_GNSS)
+  target_compile_definitions(fastlio_sam_mapping PRIVATE FAST_LIO_SAM_GNSS)
+  target_link_libraries(fastlio_sam_mapping ${GeographicLib_LIBRARIES})
+endif()
+
+install(TARGETS fastlio_sam_mapping DESTINATION lib/${PROJECT_NAME})
+install(TARGETS ikd_Tree preprocess LIBRARY DESTINATION lib)
 
 ament_package()
