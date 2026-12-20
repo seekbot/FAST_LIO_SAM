@@ -75,7 +75,7 @@ versions together.
 | 3 | IMU and common code (`IMU_Processing.hpp`, `common_lib.h`): ROS 2 types, stamp conversion with ROS 1's arithmetic | done |
 | 4–6 | `laserMapping`: parameters, topics, services, TF, executor and main loop, shutdown; extrinsic checks; GNSS as a build option; CMake executable and install | done |
 | 7 | launch file `mapping_husky_sim.launch.xml` and ROS 2 parameter file `husky_sim.yaml`, installed to `share/` | done |
-| 8 | lock the data shared by the main and loop threads (U6) | open |
+| 8 | lock the data shared by the main and loop threads (U6, D7) | done |
 
 **Differences from `ros1-ref` so far:**
 
@@ -87,6 +87,7 @@ versions together.
 | D4 | service types `SaveMap` and `SavePose` (were `save_map`, `save_pose`); service names and fields unchanged | ROS 2 interface names must be CamelCase |
 | D5 | no Python link, no `matplotlibcpp.h` search, no `#include <Python.h>` | nothing uses them |
 | D6 | one `SingleThreadedExecutor` with `spin_some()` in the main loop; both loops sleep on wall-clock rates (`rclcpp::WallRate`) | ROS 2 API; loops and services no longer stall when the bag clock stops (U2) |
+| D7 | data shared by the main and loop threads under `mtx`: a new keyframe's poses, cloud and LiDAR–IMU extrinsic, and after a loop the correction of all keyframe poses, are published in one locked block in `saveKeyFramesAndFactor` (`correctPoses` only rebuilds the path); `addLoopFactor` swaps the loop queues out under the lock; the scan end time is published under the lock; the loop thread copies poses, clouds, scan time and extrinsic in one locked snapshot and runs ICP outside the lock; `transformPointCloud` takes the extrinsic as parameters; `startFlag` is `std::atomic<bool>`. With `extrinsic_est_en: true` the loop thread uses the extrinsic of the latest keyframe (upstream read the current state without a lock) | upstream data races (U6): ThreadSanitizer finds 40 main/loop races before and 0 after; snapshot checks clean on 20 instrumented replays and on one with `extrinsic_est_en: true` |
 | D8 | stamps converted by `StampToSec` / `SecToStamp` in `common_lib.h`, which copy ROS 1's `toSec()` / `fromSec()` arithmetic (identical on 565,567 test values); `ROS_ASSERT` becomes `assert` (active, as upstream builds without `NDEBUG`) | rclcpp's own `seconds()` differs from ROS 1 in the last bit for 24.6 % of random stamps |
 | D9 | publishers and subscribers keep upstream's topics and depths (reliable, volatile) | match the recorded bag's QoS |
 | D10 | parameter names with `.` instead of `/` (`common.lid_topic`), read once at start by `declare_parameter` | ROS 2 parameter naming |
@@ -116,10 +117,14 @@ ros2 bag play --clock 100 -d 2 <adapted ROS 2 bag>    # second shell, after the 
 **Known issues (measured on `smoke_loop_A`):**
 - Against the ROS 1 reference the poses differ by up to 76 mm and 0.97° (first filter state identical,
   second differs in the 6th digit). Cause unresolved; investigated before any attribution.
-- Run to run, replays give one of two results, each bit-identical across its runs: 13 of 17 the main
-  one, 4 (three of them in a row) a second one that differs from 49.5 s by 15 mm, 0.43° and one more
-  keyframe. Same binary and input; the launch and config files do not select it. Cause unresolved
-  (loop-thread timing is one candidate); checked with the U6 step.
+- Run to run, replays give one of two results, each bit-identical across its runs: a main one and a
+  second one that differs from 49.5 s by 15 mm, 0.43° and one more keyframe. U6 (D7) does not remove
+  it. Mechanism (reproduced by replaying the scan-317 filter update): Eigen detects the CPU cache sizes
+  once per process, on the core that runs the first filter update, and blocks the `HᵀH` product by the
+  L1 size. On the hybrid i9-13950HX a P-core (48 KiB) gives the main result and an E-core (32 KiB) the
+  second; pinned to P-cores, 10 of 10 replays give the main one, pinned to E-cores 10 of 10 the
+  second. Eigen and the defaults are unchanged; regression runs on this machine use P-core affinity
+  (`--cpuset-cpus=0-15`), unrestricted runs are a robustness check.
 - Log text kept from upstream, including the typo `ISMA2 Update` (fixed later, with the comparison
   scripts).
 

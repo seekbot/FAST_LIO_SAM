@@ -34,6 +34,7 @@
 // POSSIBILITY OF SUCH DAMAGE.
 #include <omp.h>
 #include <mutex>
+#include <atomic>
 #include <math.h>
 #include <thread>
 #include <fstream>
@@ -216,7 +217,7 @@ int numberOfCores = 4;
 double mappingProcessInterval;
 
 /*loop clousre*/
-bool startFlag = true;
+std::atomic<bool> startFlag(true);
 bool loopClosureEnableFlag;
 float loopClosureFrequency; // loop detection frequency
 int surroundingKeyframeSize;
@@ -239,6 +240,13 @@ vector<pair<int, int>> loopIndexQueue;
 vector<gtsam::Pose3> loopPoseQueue;
 vector<gtsam::noiseModel::Diagonal::shared_ptr> loopNoiseQueue;
 deque<std_msgs::msg::Float64MultiArray> loopInfoVec;
+double shared_lidar_end_time = 0.0;  // [s] latest synchronized scan end time, updated every scan (guarded by mtx)
+SO3 shared_offset_R_L_I;    // post-update LiDAR-IMU extrinsic of the latest published keyframe (guarded by mtx)
+vect3 shared_offset_T_L_I;  // [m] translation of the same extrinsic (guarded by mtx)
+double copy_lidar_end_time = 0.0;   // [s] loop-thread snapshot of the latest scan end time (keyframe time: copy_cloudKeyPoses6D->back().time)
+SO3 copy_offset_R_L_I;  // loop-thread snapshot of shared_offset_R_L_I
+vect3 copy_offset_T_L_I;    // [m] loop-thread snapshot of shared_offset_T_L_I
+vector<pcl::PointCloud<PointType>::Ptr> copy_surfCloudKeyFrames;  // loop-thread snapshot of surfCloudKeyFrames
 
 nav_msgs::msg::Path globalPath;
 
@@ -344,7 +352,8 @@ void updatePath(const PointTypePose &pose_in)
 /**
  * Transform cloudIn by transformIn and return the result; modified from liosam to account for the extrinsic
  */
-pcl::PointCloud<PointType>::Ptr transformPointCloud(pcl::PointCloud<PointType>::Ptr cloudIn, PointTypePose *transformIn)
+pcl::PointCloud<PointType>::Ptr transformPointCloud(pcl::PointCloud<PointType>::Ptr cloudIn, PointTypePose *transformIn,
+                                                    const SO3 &offset_R_L_I, const vect3 &offset_T_L_I)
 {
     pcl::PointCloud<PointType>::Ptr cloudOut(new pcl::PointCloud<PointType>());
 
@@ -353,8 +362,8 @@ pcl::PointCloud<PointType>::Ptr transformPointCloud(pcl::PointCloud<PointType>::
     
    // Note: lio_sam stores attitude as Euler angles, while fastlio stores a rotation vector. pcl::getTransformation converts euler_angle to rotation_matrix, which does not fit here, so commented out
   // Eigen::Affine3f transCur = pcl::getTransformation(transformIn->x, transformIn->y, transformIn->z, transformIn->roll, transformIn->pitch, transformIn->yaw);
-    Eigen::Isometry3d T_b_lidar(state_point.offset_R_L_I  );       // body2lidar extrinsic
-    T_b_lidar.pretranslate(state_point.offset_T_L_I);        
+    Eigen::Isometry3d T_b_lidar(offset_R_L_I  );       // body2lidar extrinsic
+    T_b_lidar.pretranslate(offset_T_L_I);
 
     Eigen::Affine3f T_w_b_ = pcl::getTransformation(transformIn->x, transformIn->y, transformIn->z, transformIn->roll, transformIn->pitch, transformIn->yaw);
     Eigen::Isometry3d T_w_b ;          //   world2body  
@@ -518,7 +527,7 @@ void getCurPose(state_ikfom cur_state)
  */
 void visualizeLoopClosure()
 {
-    builtin_interfaces::msg::Time timeLaserInfoStamp = SecToStamp(lidar_end_time); // timestamp
+    builtin_interfaces::msg::Time timeLaserInfoStamp = SecToStamp(copy_lidar_end_time); // timestamp
     string odometryFrame = "camera_init";
 
     if (loopIndexContainer.empty())
@@ -639,24 +648,34 @@ void addOdomFactor()
  */
 void addLoopFactor()
 {
-    if (loopIndexQueue.empty())
-        return;
-
-    // loop queue
-    for (int i = 0; i < (int)loopIndexQueue.size(); ++i)
+    // take all queued loops at once (the loop thread appends under mtx)
+    vector<pair<int, int>> indexQueue;
+    vector<gtsam::Pose3> poseQueue;
+    vector<gtsam::noiseModel::Diagonal::shared_ptr> noiseQueue;
     {
-        // indices of the two frames of the loop edge
-        int indexFrom = loopIndexQueue[i].first; //   cur
-        int indexTo = loopIndexQueue[i].second;  //    pre
-        // relative pose of the loop edge
-        gtsam::Pose3 poseBetween = loopPoseQueue[i];
-        gtsam::noiseModel::Diagonal::shared_ptr noiseBetween = loopNoiseQueue[i];
-        gtSAMgraph.add(gtsam::BetweenFactor<gtsam::Pose3>(indexFrom, indexTo, poseBetween, noiseBetween));
+        std::lock_guard<std::mutex> lock(mtx);
+        indexQueue.swap(loopIndexQueue);
+        poseQueue.swap(loopPoseQueue);
+        noiseQueue.swap(loopNoiseQueue);
+    }
+    if (indexQueue.empty())
+    {
+        return;
     }
 
-    loopIndexQueue.clear();
-    loopPoseQueue.clear();
-    loopNoiseQueue.clear();
+    // loop queue
+    for (int i = 0; i < (int)indexQueue.size(); ++i)
+    {
+        // indices of the two frames of the loop edge
+        int indexFrom = indexQueue[i].first;  // cur
+        int indexTo = indexQueue[i].second;   // pre
+        // relative pose of the loop edge
+        gtsam::Pose3 poseBetween = poseQueue[i];
+        gtsam::noiseModel::Diagonal::shared_ptr noiseBetween = noiseQueue[i];
+        gtSAMgraph.add(gtsam::BetweenFactor<gtsam::Pose3>(
+            indexFrom, indexTo, poseBetween, noiseBetween));
+    }
+
     aLoopIsClosed = true;
 }
 
@@ -777,7 +796,6 @@ void saveKeyFramesAndFactor()
     thisPose3D.z = latestEstimate.translation().z();
     // index
     thisPose3D.intensity = cloudKeyPoses3D->size(); // intensity stores the cloud index of this frame
-    cloudKeyPoses3D->push_back(thisPose3D);         // push the new keyframe into the queue
 
     // add the current frame pose to cloudKeyPoses6D
     thisPose6D.x = thisPose3D.x;
@@ -788,7 +806,6 @@ void saveKeyFramesAndFactor()
     thisPose6D.pitch = latestEstimate.rotation().pitch();
     thisPose6D.yaw = latestEstimate.rotation().yaw();
     thisPose6D.time = lidar_end_time;
-    cloudKeyPoses6D->push_back(thisPose6D);
 
     // pose covariance
     poseCovariance = isam->marginalCovariance(isamCurrentEstimate.size() - 1);
@@ -823,7 +840,30 @@ void saveKeyFramesAndFactor()
 
     // store the downsampled feature points
     // cornerCloudKeyFrames.push_back(thisCornerKeyFrame);
-    surfCloudKeyFrames.push_back(thisSurfKeyFrame);
+    {
+        std::lock_guard<std::mutex> lock(mtx);  // loop thread sees the keyframe only with its extrinsic and corrections
+        cloudKeyPoses3D->push_back(thisPose3D);
+        cloudKeyPoses6D->push_back(thisPose6D);
+        surfCloudKeyFrames.push_back(thisSurfKeyFrame);
+        shared_offset_R_L_I = state_point.offset_R_L_I; // extrinsic after this scan's update
+        shared_offset_T_L_I = state_point.offset_T_L_I;
+        if (aLoopIsClosed) {
+            // update the poses of all variable nodes in the factor graph, i.e., all past keyframe poses
+            int numPoses = isamCurrentEstimate.size();
+            for (int i = 0; i < numPoses; ++i) {
+                cloudKeyPoses3D->points[i].x = isamCurrentEstimate.at<gtsam::Pose3>(i).translation().x();
+                cloudKeyPoses3D->points[i].y = isamCurrentEstimate.at<gtsam::Pose3>(i).translation().y();
+                cloudKeyPoses3D->points[i].z = isamCurrentEstimate.at<gtsam::Pose3>(i).translation().z();
+
+                cloudKeyPoses6D->points[i].x = cloudKeyPoses3D->points[i].x;
+                cloudKeyPoses6D->points[i].y = cloudKeyPoses3D->points[i].y;
+                cloudKeyPoses6D->points[i].z = cloudKeyPoses3D->points[i].z;
+                cloudKeyPoses6D->points[i].roll = isamCurrentEstimate.at<gtsam::Pose3>(i).rotation().roll();
+                cloudKeyPoses6D->points[i].pitch = isamCurrentEstimate.at<gtsam::Pose3>(i).rotation().pitch();
+                cloudKeyPoses6D->points[i].yaw = isamCurrentEstimate.at<gtsam::Pose3>(i).rotation().yaw();
+            }
+        }
+    }
 
     updatePath(thisPose6D); // visualise the path after update
 }
@@ -860,7 +900,8 @@ void recontructIKdTree(){
                     continue;
             int thisKeyInd = (int)subMapKeyPosesDS->points[i].intensity;
             // *globalMapKeyFrames += *transformPointCloud(cornerCloudKeyFrames[thisKeyInd],  &cloudKeyPoses6D->points[thisKeyInd]);
-            *subMapKeyFrames += *transformPointCloud(surfCloudKeyFrames[thisKeyInd], &cloudKeyPoses6D->points[thisKeyInd]); //  fast_lio only use  surfCloud
+            *subMapKeyFrames += *transformPointCloud(surfCloudKeyFrames[thisKeyInd], &cloudKeyPoses6D->points[thisKeyInd],
+                                                     state_point.offset_R_L_I, state_point.offset_T_L_I); //  fast_lio only use  surfCloud
         }
         // downsample and publish
         pcl::VoxelGrid<PointType> downSizeFilterGlobalMapKeyFrames;                                                                                   // for global map visualization
@@ -892,21 +933,10 @@ void correctPoses()
     {
         // clear the odometry path
         globalPath.poses.clear();
-        // update the poses of all variable nodes in the factor graph, i.e. all past keyframe poses
+        // rebuild the odometry path from the keyframe poses corrected in saveKeyFramesAndFactor
         int numPoses = isamCurrentEstimate.size();
         for (int i = 0; i < numPoses; ++i)
         {
-            cloudKeyPoses3D->points[i].x = isamCurrentEstimate.at<gtsam::Pose3>(i).translation().x();
-            cloudKeyPoses3D->points[i].y = isamCurrentEstimate.at<gtsam::Pose3>(i).translation().y();
-            cloudKeyPoses3D->points[i].z = isamCurrentEstimate.at<gtsam::Pose3>(i).translation().z();
-
-            cloudKeyPoses6D->points[i].x = cloudKeyPoses3D->points[i].x;
-            cloudKeyPoses6D->points[i].y = cloudKeyPoses3D->points[i].y;
-            cloudKeyPoses6D->points[i].z = cloudKeyPoses3D->points[i].z;
-            cloudKeyPoses6D->points[i].roll = isamCurrentEstimate.at<gtsam::Pose3>(i).rotation().roll();
-            cloudKeyPoses6D->points[i].pitch = isamCurrentEstimate.at<gtsam::Pose3>(i).rotation().pitch();
-            cloudKeyPoses6D->points[i].yaw = isamCurrentEstimate.at<gtsam::Pose3>(i).rotation().yaw();
-
             // update the odometry path
             updatePath(cloudKeyPoses6D->points[i]);
         }
@@ -940,7 +970,7 @@ bool detectLoopClosureDistance(int *latestID, int *closestID)
     for (int i = 0; i < (int)pointSearchIndLoop.size(); ++i)
     {
         int id = pointSearchIndLoop[i];
-        if (abs(copy_cloudKeyPoses6D->points[id].time - lidar_end_time) > historyKeyframeSearchTimeDiff)
+        if (abs(copy_cloudKeyPoses6D->points[id].time - copy_lidar_end_time) > historyKeyframeSearchTimeDiff)
         {
             loopKeyPre = id;
             break;
@@ -963,7 +993,7 @@ void loopFindNearKeyframes(pcl::PointCloud<PointType>::Ptr &nearKeyframes, const
     // extract the feature clouds of the keyframes around keyframe key
     nearKeyframes->clear();
     int cloudSize = copy_cloudKeyPoses6D->size();
-    auto surfcloud_keyframes_size = surfCloudKeyFrames.size() ;
+    auto surfcloud_keyframes_size = copy_surfCloudKeyFrames.size() ;
     for (int i = -searchNum; i <= searchNum; ++i)
     {
         int keyNear = key + i;
@@ -975,7 +1005,8 @@ void loopFindNearKeyframes(pcl::PointCloud<PointType>::Ptr &nearKeyframes, const
 
         // *nearKeyframes += *transformPointCloud(cornerCloudKeyFrames[keyNear], &copy_cloudKeyPoses6D->points[keyNear]);
         // Note: cloudKeyPoses6D stores T_w_b, while the clouds are in the lidar frame; building the icp submap needs the extrinsic T_b_lidar, see pointBodyToWorld
-        *nearKeyframes += *transformPointCloud(surfCloudKeyFrames[keyNear], &copy_cloudKeyPoses6D->points[keyNear]); // fast-lio does no feature extraction; all points are treated as surf
+        *nearKeyframes += *transformPointCloud(copy_surfCloudKeyFrames[keyNear], &copy_cloudKeyPoses6D->points[keyNear],
+                                               copy_offset_R_L_I, copy_offset_T_L_I); // fast-lio does no feature extraction; all points are treated as surf
     }
 
     if (nearKeyframes->empty())
@@ -990,18 +1021,23 @@ void loopFindNearKeyframes(pcl::PointCloud<PointType>::Ptr &nearKeyframes, const
 
 void performLoopClosure()
 {
-    builtin_interfaces::msg::Time timeLaserInfoStamp = SecToStamp(lidar_end_time); // timestamp
     string odometryFrame = "camera_init";
 
-    if (cloudKeyPoses3D->points.empty() == true)
+    // consistent snapshot: keyframe poses and clouds, scan time and extrinsic, taken together
     {
-        return;
+        std::lock_guard<std::mutex> lock(mtx);
+        if (cloudKeyPoses3D->points.empty())
+        {
+            return;  // no keyframe published yet, so no extrinsic either
+        }
+        *copy_cloudKeyPoses3D = *cloudKeyPoses3D;
+        *copy_cloudKeyPoses6D = *cloudKeyPoses6D;
+        copy_surfCloudKeyFrames = surfCloudKeyFrames;
+        copy_lidar_end_time = shared_lidar_end_time;
+        copy_offset_R_L_I = shared_offset_R_L_I;
+        copy_offset_T_L_I = shared_offset_T_L_I;
     }
-
-    mtx.lock();
-    *copy_cloudKeyPoses3D = *cloudKeyPoses3D;
-    *copy_cloudKeyPoses6D = *cloudKeyPoses6D;
-    mtx.unlock();
+    builtin_interfaces::msg::Time timeLaserInfoStamp = SecToStamp(copy_lidar_end_time); // timestamp
 
     // current keyframe index, candidate loop match index
     int loopKeyCur;
@@ -1849,7 +1885,8 @@ bool saveMapService(fast_lio_sam::srv::SaveMap::Request& req,
       //cloudKeyPoses6D must be converted to T_world_lidar. T_world_lidar = T_world_body * T_body_lidar, T_body_lidar is the extrinsic
       for (int i = 0; i < (int)cloudKeyPoses6D->size(); i++) {
             //   *globalCornerCloud += *transformPointCloud(cornerCloudKeyFrames[i],  &cloudKeyPoses6D->points[i]);
-            *globalSurfCloud   += *transformPointCloud(surfCloudKeyFrames[i],    &cloudKeyPoses6D->points[i]);
+            *globalSurfCloud   += *transformPointCloud(surfCloudKeyFrames[i],    &cloudKeyPoses6D->points[i],
+                                                       state_point.offset_R_L_I, state_point.offset_T_L_I);
             cout << "\r" << std::flush << "Processing feature cloud " << i << " of " << cloudKeyPoses6D->size() << " ...";
       }
 
@@ -1950,7 +1987,8 @@ void publishGlobalMap()
                 continue;
         int thisKeyInd = (int)globalMapKeyPosesDS->points[i].intensity;
         // *globalMapKeyFrames += *transformPointCloud(cornerCloudKeyFrames[thisKeyInd],  &cloudKeyPoses6D->points[thisKeyInd]);
-        *globalMapKeyFrames += *transformPointCloud(surfCloudKeyFrames[thisKeyInd], &cloudKeyPoses6D->points[thisKeyInd]); //  fast_lio only use  surfCloud
+        *globalMapKeyFrames += *transformPointCloud(surfCloudKeyFrames[thisKeyInd], &cloudKeyPoses6D->points[thisKeyInd],
+                                                    state_point.offset_R_L_I, state_point.offset_T_L_I); //  fast_lio only use  surfCloud
     }
     // downsample and publish
     pcl::VoxelGrid<PointType> downSizeFilterGlobalMapKeyFrames;                                                                                   // for global map visualization
@@ -2361,6 +2399,10 @@ int main(int argc, char **argv)
         /// in Measure, store the current lidar data and the imu data within its scan time
         if (sync_packages(Measures))
         {
+            {
+                std::lock_guard<std::mutex> lock(mtx);  // scan time for the loop thread
+                shared_lidar_end_time = lidar_end_time;
+            }
             // first lidar frame
             if (flg_first_scan)
             {
