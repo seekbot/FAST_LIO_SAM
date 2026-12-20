@@ -54,6 +54,7 @@ the first scan; with the default 0.2 s, the first scan can be lost and the run s
 | U5 | a loop accepted after the last keyframe is never inserted into the graph |
 | U6 | shared loop queues, keyframe poses and clouds are accessed without a common lock |
 | U7 | messages published before the subscriber connects are lost (startup scan loss) |
+| U9 | the save services never create their directory (`$HOME` + `savePCDDirectory` or + `destination`): if it is missing, `/save_pose` prints `open csv file error`, writes nothing and still answers; `/save_map` throws an uncaught `pcl::IOException` (`[pcl::PCDWriter::writeBinary] Error during open!`), the ROS 2 node aborts (exit −6) and the call is never answered. Replays avoid it (the runner creates the directory, checks it is writable and bounds every service call); the code fix belongs to the later saving refactoring |
 
 ## ROS 2 port (branch `ros2`, in progress)
 
@@ -76,6 +77,7 @@ versions together.
 | 4–6 | `laserMapping`: parameters, topics, services, TF, executor and main loop, shutdown; extrinsic checks; GNSS as a build option; CMake executable and install | done |
 | 7 | launch file `mapping_husky_sim.launch.xml` and ROS 2 parameter file `husky_sim.yaml`, installed to `share/` | done |
 | 8 | lock the data shared by the main and loop threads (U6, D7) | done |
+| 9 | replay tools: startup check `tools/start_check_ros2.py`; readiness gate and runner `tools/replay_ros2.sh` | in progress |
 
 **Differences from `ros1-ref` so far:**
 
@@ -113,6 +115,12 @@ ros2 bag play --clock 100 -d 2 <adapted ROS 2 bag>    # second shell, after the 
 # GNSS input (needs libgeographiclib-dev, not in the image):
 # colcon build --packages-select fast_lio_sam --cmake-args -DFAST_LIO_SAM_GNSS=ON
 ```
+
+**Replay tools** (inside the container, workspace sourced):
+
+| Tool | What |
+|---|---|
+| `python3 tools/start_check_ros2.py BAG RUN_DIR` | checks a replay against the bag's LiDAR headers only: one `/Odometry` per scan from the 4th on, stamped header + 1 µs, in order, none missing, extra or duplicated; one `mat_pre.txt` line per output; the node subscribes to the LiDAR, IMU and `/clock` topics (optionally `/parameter_events`) and nothing else. `RUN_DIR` holds `outputs/` (recorded bag), `Log/mat_pre.txt` and `node_info.txt`. Writes `RUN_DIR/start_check.json`; exit 0 nominal, 1 startup failure, 2 check not possible (unreadable bag, unusable LiDAR input). The first-output scan (3) and the 1 µs offset are validated only for variant-A bags from `adapt_sim_bag.py` with `husky_sim.yaml` |
 
 **Known issues (measured on `smoke_loop_A`):**
 - Against the ROS 1 reference the poses differ by up to 76 mm and 0.97° (first filter state identical,
