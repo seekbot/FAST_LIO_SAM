@@ -110,5 +110,6 @@ endif()
 
 install(TARGETS fastlio_sam_mapping DESTINATION lib/${PROJECT_NAME})
 install(TARGETS ikd_Tree preprocess LIBRARY DESTINATION lib)
+install(DIRECTORY launch config DESTINATION share/${PROJECT_NAME})
 
 ament_package()

@@ -74,7 +74,7 @@ versions together.
 | 2 | preprocessing (`preprocess`): ROS 2 cloud type, Livox handler removed | done |
 | 3 | IMU and common code (`IMU_Processing.hpp`, `common_lib.h`): ROS 2 types, stamp conversion with ROS 1's arithmetic | done |
 | 4–6 | `laserMapping`: parameters, topics, services, TF, executor and main loop, shutdown; extrinsic checks; GNSS as a build option; CMake executable and install | done |
-| 7 | launch file and ROS 2 parameter file | open |
+| 7 | launch file `mapping_husky_sim.launch.xml` and ROS 2 parameter file `husky_sim.yaml`, installed to `share/` | done |
 | 8 | lock the data shared by the main and loop threads (U6) | open |
 
 **Differences from `ros1-ref` so far:**
@@ -90,6 +90,8 @@ versions together.
 | D8 | stamps converted by `StampToSec` / `SecToStamp` in `common_lib.h`, which copy ROS 1's `toSec()` / `fromSec()` arithmetic (identical on 565,567 test values); `ROS_ASSERT` becomes `assert` (active, as upstream builds without `NDEBUG`) | rclcpp's own `seconds()` differs from ROS 1 in the last bit for 24.6 % of random stamps |
 | D9 | publishers and subscribers keep upstream's topics and depths (reliable, volatile) | match the recorded bag's QoS |
 | D10 | parameter names with `.` instead of `/` (`common.lid_topic`), read once at start by `declare_parameter` | ROS 2 parameter naming |
+| D10 | parameter names with `.` instead of `/` stay as in the YAML sections; `husky_sim.yaml` gains the `/**: ros__parameters:` wrapper and decimal points on values read as `double` or `float` (`blind`, `fov_degree`, `extrinsic_R`, `z_tollerance`, `rotation_tollerance`, `globalMapVisualizationPoseDensity`) | rclcpp refuses an integer for a floating-point parameter |
+| D12 | XML launch: parameters inside `<node>`; `use_sim_time` a node parameter set from a launch argument (default `true`); no RViz until an RViz 2 config exists; the `velodyne16` launch and config stay in ROS 1 format (not ported) | ROS 2 launch |
 | D11 | TF through `tf2_ros::TransformBroadcaster` created on the node | `tf` does not exist in ROS 2 |
 | D13 | `ikd_Tree` and `preprocess` installed as shared libraries next to the executable | ROS 2 runs from the install space |
 | D14 | ROS handles released and `rclcpp::shutdown()` called on every exit path | otherwise the process aborts in Zenoh after `main` returns |
@@ -105,6 +107,8 @@ the code is compiled with `-O3` and without `NDEBUG` whatever colcon passes, as 
 colcon build --packages-select fast_lio_sam
 source install/setup.bash
 ros2 interface show fast_lio_sam/srv/SaveMap
+ros2 launch fast_lio_sam mapping_husky_sim.launch.xml
+ros2 bag play --clock 100 -d 2 <adapted ROS 2 bag>    # second shell, after the node runs
 # GNSS input (needs libgeographiclib-dev, not in the image):
 # colcon build --packages-select fast_lio_sam --cmake-args -DFAST_LIO_SAM_GNSS=ON
 ```
@@ -112,8 +116,10 @@ ros2 interface show fast_lio_sam/srv/SaveMap
 **Known issues (measured on `smoke_loop_A`):**
 - Against the ROS 1 reference the poses differ by up to 76 mm and 0.97° (first filter state identical,
   second differs in the 6th digit). Cause unresolved; investigated before any attribution.
-- Run to run, 8 of 9 replays are bit-identical; one differed from 49.5 s by 15 mm, 0.43° and one
-  more keyframe. Cause unresolved (loop-thread timing is one candidate); checked with the U6 step.
+- Run to run, replays give one of two results, each bit-identical across its runs: 13 of 17 the main
+  one, 4 (three of them in a row) a second one that differs from 49.5 s by 15 mm, 0.43° and one more
+  keyframe. Same binary and input; the launch and config files do not select it. Cause unresolved
+  (loop-thread timing is one candidate); checked with the U6 step.
 - Log text kept from upstream, including the typo `ISMA2 Update` (fixed later, with the comparison
   scripts).
 

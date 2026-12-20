@@ -1,0 +1,17 @@
+<launch>
+  <arg name="use_sim_time" default="true" />
+
+  <!-- Launch file for simulated Husky (Gazebo VLP-16, adapted bags) -->
+  <node pkg="fast_lio_sam" exec="fastlio_sam_mapping" name="laserMapping" output="screen">
+    <param name="use_sim_time" value="$(var use_sim_time)" />
+    <param from="$(find-pkg-share fast_lio_sam)/config/husky_sim.yaml" />
+    <param name="feature_extract_enable" value="false" />
+    <param name="point_filter_num" value="4" />
+    <param name="max_iteration" value="3" />
+    <!-- Downsampling resolution of a single scan after undistortion -->
+    <param name="filter_size_surf" value="0.5" />
+    <param name="filter_size_map" value="0.5" />
+    <param name="cube_side_length" value="1000.0" />
+    <param name="runtime_pos_log_enable" value="false" />
+  </node>
+</launch>
