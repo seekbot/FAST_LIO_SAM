@@ -5,7 +5,9 @@ Usage: python3 tools/compare_runs_ros2.py REF RUN [RUN ...]
   prints one SAME/DIFF line per item and a verdict per run; exit 0 = every run identical to REF,
   1 = a difference listed, 2 = the comparison cannot be made (REF incomplete or unreadable)
 Run directories are written by tools/replay_ros2.sh. Compared:
-  files     byte-identical: saved files, Log files, params.yaml, node_info.txt, result.txt
+  files     byte-identical. Mandatory: the 6 saved files, Log/mat_pre.txt, params.yaml,
+            node_info.txt, result.txt (missing in REF: exit 2; missing in a run: DIFF).
+            Optional diagnostics (gnss_pose.txt, the other Log files): absent in both is SAME
   messages  /Odometry, /path, path_update: same count, deserialised fields equal in order
             (floats bitwise; the serialiser's alignment padding is not deterministic)
   marker    the last loop marker received before the save (asynchronous stream), deserialised,
@@ -21,10 +23,13 @@ import rosbag2_py
 from rclpy.serialization import deserialize_message
 from rosidl_runtime_py.utilities import get_message
 
-FILES = ['out/optimized_pose.txt', 'out/without_optimized_pose.txt', 'out/gnss_pose.txt',
-         'out/transformations.pcd', 'out/trajectory.pcd', 'out/GlobalMap.pcd',
-         'out/filterGlobalMap.pcd', 'Log/mat_pre.txt', 'Log/mat_out.txt', 'Log/dbg.txt',
-         'Log/pos_log.txt', 'Log/imu.txt', 'params.yaml', 'node_info.txt', 'result.txt']
+MANDATORY_FILES = ['out/optimized_pose.txt', 'out/without_optimized_pose.txt',
+                   'out/transformations.pcd', 'out/trajectory.pcd', 'out/GlobalMap.pcd',
+                   'out/filterGlobalMap.pcd', 'Log/mat_pre.txt', 'params.yaml', 'node_info.txt',
+                   'result.txt']
+OPTIONAL_FILES = ['out/gnss_pose.txt', 'Log/mat_out.txt', 'Log/dbg.txt', 'Log/pos_log.txt',
+                  'Log/imu.txt']                  # diagnostics, empty or absent by configuration
+FILES = MANDATORY_FILES + OPTIONAL_FILES
 MESSAGE_TOPICS = ['/Odometry', '/path', '/fast_lio_sam/path_update']
 PATH_TOPIC = '/fast_lio_sam/path_update'          # keyframe poses after the isam update
 MARKER_TOPIC = '/fast_lio_sam/mapping/loop_closure_constraints'
@@ -99,6 +104,9 @@ def load_run(run):
     if not run.is_dir():
         raise RunError(f'{run} is not a directory')
     files = {f: (run / f).read_bytes() if (run / f).exists() else None for f in FILES}
+    missing = [f for f in MANDATORY_FILES if files[f] is None]
+    if missing:
+        raise RunError(f'{run}: missing mandatory artifacts {missing}')
     save_ns = save_time_ns(run)
     messages = {t: [] for t in MESSAGE_TOPICS}
     marker, path, markers = None, None, 0
