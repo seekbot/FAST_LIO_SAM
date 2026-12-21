@@ -70,13 +70,15 @@ include_directories(
   ${PCL_INCLUDE_DIRS}
   include)
 
+include_directories(SYSTEM third_party)   # ikd-Tree, IKFoM: unmodified upstream code
+
 rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/Pose6D.msg"
   "srv/SaveMap.srv"
   "srv/SavePose.srv"
 )
 
-add_library(ikd_Tree include/ikd-Tree/ikd_Tree.cpp)
+add_library(ikd_Tree third_party/ikd-Tree/ikd_Tree.cpp)
 add_library(preprocess src/preprocess.cpp)
 target_link_libraries(preprocess
   rclcpp::rclcpp
