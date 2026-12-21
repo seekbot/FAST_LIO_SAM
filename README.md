@@ -79,7 +79,7 @@ versions together.
 | 8 | lock the data shared by the main and loop threads (U6, D7) | done |
 | 9 | replay tools: startup check `tools/start_check_ros2.py`, readiness gate `tools/replay_ready_ros2.py`, runner `tools/replay_ros2.sh` | done (2.4.8: 3/3 confirmation runs main) |
 | 10 | insert pending loop factors before saving (U5, D17): helpers `optimizeGraph`, `correctKeyPosesFromEstimate`, then `flushPendingLoops` | done (P0.5 2.7) |
-| 11 | phase 3 regression comparator `tools/compare_runs_ros2.py` against the frozen baseline (`0221db1`, runs `N_1`–`N_5`) | in progress (P0.5 3.0: comparator complete; formal validation 3.0.5 next) |
+| 11 | phase 3 regression comparator `tools/compare_runs_ros2.py` against the frozen baseline (`0221db1`, runs `N_1`–`N_5`) | done (P0.5 3.0, accepted 2026-12-21: 33 + 47 validation checks) |
 
 **Differences from `ros1-ref` so far:**
 

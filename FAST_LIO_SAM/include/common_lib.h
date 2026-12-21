@@ -6,6 +6,7 @@
 #include <pcl/point_types.h>
 #include <pcl/point_cloud.h>
 #include <cmath>
+#include <deque>
 #include <builtin_interfaces/msg/time.hpp>
 #include <fast_lio_sam/msg/pose6_d.hpp>
 #include <sensor_msgs/msg/imu.hpp>
@@ -47,10 +48,10 @@ typedef Matrix3f M3F;
 #define MF(a,b)  Matrix<float, (a), (b)>
 #define VF(a)    Matrix<float, (a), 1>
 
-M3D Eye3d(M3D::Identity());
-M3F Eye3f(M3F::Identity());
-V3D Zero3d(0, 0, 0);
-V3F Zero3f(0, 0, 0);
+inline const M3D Eye3d(M3D::Identity());
+inline const M3F Eye3f(M3F::Identity());
+inline const V3D Zero3d(0, 0, 0);
+inline const V3F Zero3f(0, 0, 0);
 
 // one lidar scan and its imu sequence
 struct MeasureGroup     // Lidar data and imu dates for the curent process
@@ -235,7 +236,7 @@ bool esti_normvector(Matrix<T, 3, 1> &normvec, const PointVector &point, const T
     return true;
 }
 
-float calc_dist(PointType p1, PointType p2){
+inline float calc_dist(PointType p1, PointType p2){
     float d = (p1.x - p2.x) * (p1.x - p2.x) + (p1.y - p2.y) * (p1.y - p2.y) + (p1.z - p2.z) * (p1.z - p2.z);
     return d;
 }
