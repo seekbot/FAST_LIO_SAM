@@ -77,7 +77,7 @@ versions together.
 | 4–6 | `laserMapping`: parameters, topics, services, TF, executor and main loop, shutdown; extrinsic checks; GNSS as a build option; CMake executable and install | done |
 | 7 | launch file `mapping_husky_sim.launch.xml` and ROS 2 parameter file `husky_sim.yaml`, installed to `share/` | done |
 | 8 | lock the data shared by the main and loop threads (U6, D7) | done |
-| 9 | replay tools: startup check `tools/start_check_ros2.py`; readiness gate and runner `tools/replay_ros2.sh` | in progress |
+| 9 | replay tools: startup check `tools/start_check_ros2.py`, readiness gate `tools/replay_ready_ros2.py`, runner `tools/replay_ros2.sh` | done (2.4.8: 3/3 confirmation runs main) |
 
 **Differences from `ros1-ref` so far:**
 
@@ -111,18 +111,30 @@ colcon build --packages-select fast_lio_sam
 source install/setup.bash
 ros2 interface show fast_lio_sam/srv/SaveMap
 ros2 launch fast_lio_sam mapping_husky_sim.launch.xml
-ros2 bag play --clock 100 -d 2 <adapted ROS 2 bag>    # second shell, after the node runs
+ros2 bag play --clock 100 -d 2 <adapted ROS 2 bag>    # second shell: manual example only (see below)
 # GNSS input (needs libgeographiclib-dev, not in the image):
 # colcon build --packages-select fast_lio_sam --cmake-args -DFAST_LIO_SAM_GNSS=ON
 ```
+
+The fixed 2 s delay above is a manual example for a quick look: it does not check that the node is
+subscribed before playback, nor that the run started on the right scan. The validated regression
+procedure (P0.5 2.4) is `tools/replay_ros2.sh BAG RUN_DIR`: it starts playback only once the graph is
+ready, bounds every step and checks the outputs against the bag; use it for every result that is
+compared or reported.
 
 **Replay tools** (inside the container, workspace sourced):
 
 | Tool | What |
 |---|---|
 | `python3 tools/start_check_ros2.py BAG RUN_DIR` | checks a replay against the bag's LiDAR headers only: one `/Odometry` per scan from the 4th on, stamped header + 1 µs, in order, none missing, extra or duplicated; one `mat_pre.txt` line per output; the node subscribes to the LiDAR, IMU and `/clock` topics (optionally `/parameter_events`) and nothing else. `RUN_DIR` holds `outputs/` (recorded bag), `Log/mat_pre.txt` and `node_info.txt`. Writes `RUN_DIR/start_check.json`; exit 0 nominal, 1 startup failure, 2 check not possible (unreadable bag, unusable LiDAR input). The first-output scan (3) and the 1 µs offset are validated only for variant-A bags from `adapt_sim_bag.py` with `husky_sim.yaml` |
+| `python3 tools/replay_ready_ros2.py LOG TIMEOUT_S` | readiness gate for a player started with `--start-paused`: polls the graph until `/laserMapping` alone (besides the recorder) subscribes to the LiDAR, IMU and `/clock` topics of `/rosbag2_player`, the recorder subscribes to the four output topics of `/laserMapping`, and every pair has compatible QoS; then resumes the player once and checks it is no longer paused. Readiness seen after the deadline never resumes. Discovery only: delivery is shown afterwards by the start check. Writes `LOG` (JSON, every poll); exit 0 resumed, 1 not ready in time, 2 invalid `TIMEOUT_S` (finite, > 0) |
+| `tools/replay_ros2.sh BAG RUN_DIR` | one replay end to end: preconditions (new `RUN_DIR`, usable bag, empty and writable `~/out`, U9), router, node, recorder, paused player, readiness gate; then bounded waits for the player's own exit (status 0), exactly one `mat_pre.txt` line per expected output, and loop work quiet for 3 s; the two save calls (bounded, all four files present); recorder, node and router stopped by SIGINT (a SIGKILL after 30 s counts as a failure); node's files copied into `RUN_DIR` and checked; start check. `RUN_DIR/stage.txt` lists every stage, `result.txt` the verdict; exit 0 nominal, 1 run failure (first reason kept, shutdown always done), 2 tool or input error. CPU affinity is set outside (`docker run --cpuset-cpus=0-15`) |
 
 **Known issues (measured on `smoke_loop_A`):**
+- `replay_ros2.sh` signals processes by recorded PID. The player's PID is cleared once its exit status is
+  collected, but the node (a child of `ros2 launch`), the launch, recorder and router can be reaped before the exit
+  cleanup runs, so a reused PID could in principle be signalled. Accepted as a limitation (Ji, 2026-12-21):
+  the window is seconds inside a container; not observed.
 - Against the ROS 1 reference the poses differ by up to 76 mm and 0.97° (first filter state identical,
   second differs in the 6th digit). Cause unresolved; investigated before any attribution.
 - Run to run, replays give one of two results, each bit-identical across its runs: a main one and a
