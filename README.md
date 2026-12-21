@@ -135,8 +135,17 @@ compared or reported.
   collected, but the node (a child of `ros2 launch`), the launch, recorder and router can be reaped before the exit
   cleanup runs, so a reused PID could in principle be signalled. Accepted as a limitation (Ji, 2026-12-21):
   the window is seconds inside a container; not observed.
-- Against the ROS 1 reference the poses differ by up to 76 mm and 0.97° (first filter state identical,
-  second differs in the 6th digit). Cause unresolved; investigated before any attribution.
+- Against the ROS 1 reference the poses differ by up to 76 mm and 0.97°.
+  - **First divergence:** with identical inputs (all 408 scan groups), the scan voxel filter
+    (`pcl::VoxelGrid`, leaf `filter_size_surf` 0.5 m) at the map-initialisation scan returns the same
+    voxels, but some centres differ by 1–3 float32 rounding steps.
+  - **Cause:** the toolchain, shown by replaying that filter in both images: gcc 7.5 / PCL 1.8.1 vs
+    gcc 13.3 / PCL 1.14.0 (not separated). The filter's discrete decisions, the keyframe threshold and
+    the loop rebuilds amplify it.
+  - **Status:** within the engineering tolerances agreed for this migration (100 mm, 1.31°). Accuracy
+    against ground truth, keyframes, loops and loop insertions are preserved.
+  - **Keyframe timing:** keyframes come 0–3 scans earlier than in ROS 1, so compare sessions across
+    versions by keyframe time, not by stamp equality.
 - Run to run, replays give one of two results, each bit-identical across its runs: a main one and a
   second one that differs from 49.5 s by 15 mm, 0.43° and one more keyframe. U6 (D7) does not remove
   it. Mechanism (reproduced by replaying the scan-317 filter update): Eigen detects the CPU cache sizes
