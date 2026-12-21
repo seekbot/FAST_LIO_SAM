@@ -267,6 +267,7 @@ float transformTobeMapped[6]; // current frame pose (world frame)
 
 std::mutex mtx;
 std::mutex mtxLoopInfo;
+std::mutex loopPassMtx;  // one loop-detection pass at a time: loop thread or save flush
 
 // Surrounding map
 float surroundingkeyframeAddingDistThreshold;  // distance threshold for a new keyframe
@@ -1149,6 +1150,7 @@ void loopClosureThread()
     while (rclcpp::ok() && startFlag)
     {
         rate.sleep();
+        std::lock_guard<std::mutex> pass(loopPassMtx);  // a save flush waits for this pass
         performLoopClosure();   // loop detection
         visualizeLoopClosure(); // show loop edges in rviz
     }
@@ -1819,9 +1821,48 @@ void WriteText(std::ofstream& ofs, pose data){
 
 }
 
+/**
+ * Insert loops accepted after the last keyframe before saving: evaluate the last keyframe once,
+ * optimise, correct the keyframe poses and the filter pose, rebuild the path and the ikd-Tree
+ */
+void flushPendingLoops()
+{
+    std::lock_guard<std::mutex> pass(loopPassMtx);  // lock order: loopPassMtx, then mtx
+    if (loopClosureEnableFlag)
+    {
+        performLoopClosure();   // last keyframe, if the loop thread has not evaluated it yet
+    }
+    addLoopFactor();
+    if (!aLoopIsClosed)
+    {
+        return; // nothing pending: estimator unchanged
+    }
+    const int last = isamCurrentEstimate.size() - 1;
+    const gtsam::Pose3 lastBefore = isamCurrentEstimate.at<gtsam::Pose3>(last); // T_lo
+    optimizeGraph();
+    const gtsam::Pose3 lastAfter = isamCurrentEstimate.at<gtsam::Pose3>(last);   // T_ln
+
+    {
+        std::lock_guard<std::mutex> lock(mtx);
+        correctKeyPosesFromEstimate();
+    }
+
+    // filter pose kept relative to the last keyframe; T_c' = T_ln * T_lo^-1 * T_c
+    state_ikfom state_updated = kf.get_x();
+    const gtsam::Pose3 cur(gtsam::Rot3(state_updated.rot.toRotationMatrix()),
+                           state_updated.pos);
+    const gtsam::Pose3 corrected = lastAfter * lastBefore.inverse() * cur;
+    state_updated.pos = corrected.translation();
+    state_updated.rot = Eigen::Quaterniond(corrected.rotation().matrix());
+    state_point = state_updated;
+    kf.change_x(state_updated);
+    correctPoses(); // path, ikd-Tree, "ISMA2 Update"; clears aLoopIsClosed
+}
+
 bool savePoseService(fast_lio_sam::srv::SavePose::Request& req,
                      fast_lio_sam::srv::SavePose::Response& res)
 {
+    flushPendingLoops();
     pose pose_gnss ;
     pose pose_optimized ;
     pose pose_without_optimized ;
@@ -1876,6 +1917,7 @@ bool savePoseService(fast_lio_sam::srv::SavePose::Request& req,
 bool saveMapService(fast_lio_sam::srv::SaveMap::Request& req,
                     fast_lio_sam::srv::SaveMap::Response& res)
 {
+      flushPendingLoops();
       string saveMapDirectory;
     
       cout << "****************************************************" << endl;
