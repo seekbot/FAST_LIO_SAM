@@ -10,7 +10,9 @@ Run directories are written by tools/replay_ros2.sh. Compared:
             (floats bitwise; the serialiser's alignment padding is not deterministic)
   marker    the last loop marker received before the save (asynchronous stream), deserialised,
             and its loop edges as keyframe index pairs from the last path_update before the save
+  log       launch.log loop lines (detection, fitness, graph update) without prefix and time
 """
+import re
 import struct
 import sys
 from pathlib import Path
@@ -28,6 +30,9 @@ PATH_TOPIC = '/fast_lio_sam/path_update'          # keyframe poses after the isa
 MARKER_TOPIC = '/fast_lio_sam/mapping/loop_closure_constraints'
 EDGE_NS = 'loop_edges'                            # marker namespace holding edge pairs
 SAVE_STAGE = 'loops_quiet'                        # stage.txt line written just before the save
+LOOP_LINE = re.compile(r'Find loop|loopNoiseQueue|ISMA2 Update|ISAM2 Update')
+LOG_PREFIX = re.compile(r'^\[[^\]]+\] (\[[A-Z]+\] \[\d+\.\d+\] \[[^\]]+\]: )?')
+ANSI = re.compile(r'\x1b\[[0-9;]*m')              # terminal colour codes
 
 
 class RunError(Exception):
@@ -108,8 +113,10 @@ def load_run(run):
                 marker = msg
     if marker is None or path is None:
         raise RunError(f'{run}: no loop marker or path_update received before the save')
+    text = ANSI.sub('', (run / 'launch.log').read_text(errors='replace'))
+    log = [LOG_PREFIX.sub('', line) for line in text.splitlines() if LOOP_LINE.search(line)]
     return {'files': files, 'messages': messages, 'marker': canonical(marker),
-            'edges': loop_edges(marker, path), 'marker_count': markers}
+            'edges': loop_edges(marker, path), 'marker_count': markers, 'log': log}
 
 
 def first_mismatch(a, b):
@@ -135,6 +142,9 @@ def compare(ref, run):
     rows.append(('decisive marker', run['marker'] == ref['marker'], 'fields differ'))
     edges_ok = run['edges'] == ref['edges'] and all(None not in e for e in run['edges'])
     rows.append(('loop edges', edges_ok, f"{run['edges']} vs {ref['edges']}"))
+    i = first_mismatch(ref['log'], run['log'])
+    rows.append(('loop log lines', i is None,
+                 f"{len(run['log'])} vs {len(ref['log'])} lines, first difference at {i}"))
     return rows
 
 
