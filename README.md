@@ -51,7 +51,7 @@ the first scan; with the default 0.2 s, the first scan can be lost and the run s
 | U2 | the loop thread and the main loop sleep in sim time, so they stall when the clock stops |
 | U3 | the map is not saved at exit (the call is commented out); use `/save_map` |
 | U4 | the node can need SIGTERM at shutdown |
-| U5 | a loop accepted after the last keyframe is never inserted into the graph |
+| U5 | a loop accepted after the last keyframe is never inserted into the graph (changed on `ros2`: D17) |
 | U6 | shared loop queues, keyframe poses and clouds are accessed without a common lock |
 | U7 | messages published before the subscriber connects are lost (startup scan loss) |
 | U9 | the save services never create their directory (`$HOME` + `savePCDDirectory` or + `destination`): if it is missing, `/save_pose` prints `open csv file error`, writes nothing and still answers; `/save_map` throws an uncaught `pcl::IOException` (`[pcl::PCDWriter::writeBinary] Error during open!`), the ROS 2 node aborts (exit −6) and the call is never answered. Replays avoid it (the runner creates the directory, checks it is writable and bounds every service call); the code fix belongs to the later saving refactoring |
@@ -78,6 +78,7 @@ versions together.
 | 7 | launch file `mapping_husky_sim.launch.xml` and ROS 2 parameter file `husky_sim.yaml`, installed to `share/` | done |
 | 8 | lock the data shared by the main and loop threads (U6, D7) | done |
 | 9 | replay tools: startup check `tools/start_check_ros2.py`, readiness gate `tools/replay_ready_ros2.py`, runner `tools/replay_ros2.sh` | done (2.4.8: 3/3 confirmation runs main) |
+| 10 | insert pending loop factors before saving (U5, D17): helpers `optimizeGraph`, `correctKeyPosesFromEstimate`, then `flushPendingLoops` | done (P0.5 2.7) |
 
 **Differences from `ros1-ref` so far:**
 
@@ -100,6 +101,7 @@ versions together.
 | D14 | ROS handles released and `rclcpp::shutdown()` called on every exit path | otherwise the process aborts in Zenoh after `main` returns |
 | D15 | GNSS extrinsics read only with GNSS on, after the checks below | upstream read past empty vectors when not configured |
 | D16 | LiDAR–IMU extrinsics (`mapping.extrinsic_T`, `mapping.extrinsic_R`) checked: 3 and 9 finite values, max\|RᵀR − I\| ≤ 10⁻³ and \|det R − 1\| ≤ 10⁻³ (`kRotationTolerance`); missing or invalid values stop the node with an error, never replaced by identity or zero | same out-of-bounds read as D15 when the parameter is missing |
+| D17 | **behaviour change (U5):** `/save_pose` and `/save_map` first call `flushPendingLoops()`. It waits for a running loop pass (`loopPassMtx`, held by the loop thread around each pass), evaluates the last keyframe once, inserts any queued loop factor, runs the same iSAM2 updates as at a loop keyframe, corrects all keyframe poses, moves the filter pose rigidly with the last keyframe (T_c' = T_ln·T_lo⁻¹·T_c; velocity, biases, gravity and P kept), and rebuilds the path and the ikd-Tree. With nothing pending it changes nothing. Lock order: `loopPassMtx`, then `mtx` | an accepted loop was otherwise lost from the saved result. On `smoke_loop_A`: loop (37,4) inserted once, before the files are written; everything before the save byte-identical to `9de4452`; no-pending case byte-identical |
 
 Build settings are otherwise upstream's: its `CMAKE_BUILD_TYPE "Realese"` matches no build type, so
 the code is compiled with `-O3` and without `NDEBUG` whatever colcon passes, as in ROS 1.
@@ -154,6 +156,18 @@ compared or reported.
   second; pinned to P-cores, 10 of 10 replays give the main one, pinned to E-cores 10 of 10 the
   second. Eigen and the defaults are unchanged; regression runs on this machine use P-core affinity
   (`--cpuset-cpus=0-15`), unrestricted runs are a robustness check.
+- Saving changes the estimator (D17): a save request can run one extra loop evaluation and correct the graph,
+  keyframe poses, filter pose, path and ikd-Tree. Two saves give identical files only if no relevant state
+  changes between them. `/save_pose` and `/save_map` are separate calls: during live mapping a scan can be
+  processed between them, so their files need not describe the same state. Nothing is saved at exit (U3); a
+  future save on exit must call `flushPendingLoops()` first.
+- After a save that inserts a loop, the filter keeps its velocity (world frame, so its direction is off by the
+  correction rotation), gravity and covariance; this matches upstream's own correction at a loop keyframe.
+  Continued mapping after such a save was checked in one replay (`smoke_loop_A`, 79 scans afterwards, finite,
+  no step outside the reference's spread). Repeated saves during mapping and live Gazebo operation are not
+  validated.
+- The flush relies on the services running in the main thread between scans (single-threaded executor, D6).
+  A multi-threaded executor must keep that serialisation or give the flush another owner.
 - Log text kept from upstream, including the typo `ISMA2 Update` (fixed later, with the comparison
   scripts).
 
