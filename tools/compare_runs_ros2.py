@@ -8,6 +8,8 @@ Run directories are written by tools/replay_ros2.sh. Compared:
   files     byte-identical: saved files, Log files, params.yaml, node_info.txt, result.txt
   messages  /Odometry, /path, path_update: same count, deserialised fields equal in order
             (floats bitwise; the serialiser's alignment padding is not deterministic)
+  marker    the last loop marker received before the save (asynchronous stream), deserialised,
+            and its loop edges as keyframe index pairs from the last path_update before the save
 """
 import struct
 import sys
@@ -22,6 +24,10 @@ FILES = ['out/optimized_pose.txt', 'out/without_optimized_pose.txt', 'out/gnss_p
          'out/filterGlobalMap.pcd', 'Log/mat_pre.txt', 'Log/mat_out.txt', 'Log/dbg.txt',
          'Log/pos_log.txt', 'Log/imu.txt', 'params.yaml', 'node_info.txt', 'result.txt']
 MESSAGE_TOPICS = ['/Odometry', '/path', '/fast_lio_sam/path_update']
+PATH_TOPIC = '/fast_lio_sam/path_update'          # keyframe poses after the isam update
+MARKER_TOPIC = '/fast_lio_sam/mapping/loop_closure_constraints'
+EDGE_NS = 'loop_edges'                            # marker namespace holding edge pairs
+SAVE_STAGE = 'loops_quiet'                        # stage.txt line written just before the save
 
 
 class RunError(Exception):
@@ -62,16 +68,48 @@ def read_messages(bag, topics):
     return out
 
 
+def save_time_ns(run):
+    """Wall time [ns] of the stage line written just before the save."""
+    for line in (run / 'stage.txt').read_text().splitlines():
+        if line.startswith(SAVE_STAGE):
+            sec, frac = line.split()[-1].split('.')
+            return int(sec) * 10**9 + int(frac.ljust(9, '0')[:9])
+    raise RunError(f'{run}/stage.txt has no {SAVE_STAGE} line')
+
+
+def loop_edges(marker, path):
+    """Loop edges of the marker as (current, previous) keyframe indices; None if not unique."""
+    index = {}
+    for i, p in enumerate(path.poses):
+        index.setdefault((p.pose.position.x, p.pose.position.y, p.pose.position.z), []).append(i)
+    points = [m.points for m in marker.markers if m.ns == EDGE_NS]
+    ends = [index.get((p.x, p.y, p.z), []) for p in (points[0] if points else [])]
+    ends = [e[0] if len(e) == 1 else None for e in ends]
+    return list(zip(ends[0::2], ends[1::2]))
+
+
 def load_run(run):
     """Everything the comparison needs from one run directory; RunError if unreadable."""
     run = Path(run)
     if not run.is_dir():
         raise RunError(f'{run} is not a directory')
     files = {f: (run / f).read_bytes() if (run / f).exists() else None for f in FILES}
+    save_ns = save_time_ns(run)
     messages = {t: [] for t in MESSAGE_TOPICS}
-    for _, topic, msg in read_messages(run / 'outputs', MESSAGE_TOPICS):
-        messages[topic].append(canonical(msg))
-    return {'files': files, 'messages': messages}
+    marker, path, markers = None, None, 0
+    for stamp, topic, msg in read_messages(run / 'outputs', MESSAGE_TOPICS + [MARKER_TOPIC]):
+        if topic in messages:
+            messages[topic].append(canonical(msg))
+        if topic == PATH_TOPIC and stamp < save_ns:
+            path = msg
+        if topic == MARKER_TOPIC:
+            markers += 1
+            if stamp < save_ns:
+                marker = msg
+    if marker is None or path is None:
+        raise RunError(f'{run}: no loop marker or path_update received before the save')
+    return {'files': files, 'messages': messages, 'marker': canonical(marker),
+            'edges': loop_edges(marker, path), 'marker_count': markers}
 
 
 def first_mismatch(a, b):
@@ -94,6 +132,9 @@ def compare(ref, run):
         a, b = ref['messages'][t], run['messages'][t]
         i = first_mismatch(a, b)
         rows.append((t, i is None, f'{len(b)} vs {len(a)} messages, first difference at {i}'))
+    rows.append(('decisive marker', run['marker'] == ref['marker'], 'fields differ'))
+    edges_ok = run['edges'] == ref['edges'] and all(None not in e for e in run['edges'])
+    rows.append(('loop edges', edges_ok, f"{run['edges']} vs {ref['edges']}"))
     return rows
 
 
@@ -107,7 +148,9 @@ def main(ref_dir, run_dirs):
     for run_dir in run_dirs:
         name = Path(run_dir).name
         try:
-            rows = compare(ref, load_run(run_dir))
+            run = load_run(run_dir)
+            rows = compare(ref, run)
+            print(f"INFO {name} marker messages {run['marker_count']} vs {ref['marker_count']}")
         except (RunError, OSError) as e:
             rows = [('run readable', False, str(e))]
         for item, same, detail in rows:
