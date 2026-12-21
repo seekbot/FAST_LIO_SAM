@@ -755,6 +755,50 @@ void addGPSFactor()
     }
 }
 
+/**
+ * Run the isam2 updates on the queued factors, then read the estimate and the latest pose covariance
+ */
+void optimizeGraph()
+{
+    isam->update(gtSAMgraph, initialEstimate);
+    isam->update();
+    if (aLoopIsClosed)  // loop factors present: run update a few more times
+    {
+        isam->update();
+        isam->update();
+        isam->update();
+        isam->update();
+        isam->update();
+    }
+    // clear the stored factor graph after update; the history is not lost, iSAM keeps it
+    gtSAMgraph.resize(0);
+    initialEstimate.clear();
+
+    // optimisation result and covariance of the latest pose
+    isamCurrentEstimate = isam->calculateBestEstimate();
+    poseCovariance = isam->marginalCovariance(isamCurrentEstimate.size() - 1);
+}
+
+/**
+ * Overwrite all keyframe poses with the isam2 estimate (caller holds mtx)
+ */
+void correctKeyPosesFromEstimate()
+{
+    int numPoses = isamCurrentEstimate.size();
+    for (int i = 0; i < numPoses; ++i) {
+        cloudKeyPoses3D->points[i].x = isamCurrentEstimate.at<gtsam::Pose3>(i).translation().x();
+        cloudKeyPoses3D->points[i].y = isamCurrentEstimate.at<gtsam::Pose3>(i).translation().y();
+        cloudKeyPoses3D->points[i].z = isamCurrentEstimate.at<gtsam::Pose3>(i).translation().z();
+
+        cloudKeyPoses6D->points[i].x = cloudKeyPoses3D->points[i].x;
+        cloudKeyPoses6D->points[i].y = cloudKeyPoses3D->points[i].y;
+        cloudKeyPoses6D->points[i].z = cloudKeyPoses3D->points[i].z;
+        cloudKeyPoses6D->points[i].roll = isamCurrentEstimate.at<gtsam::Pose3>(i).rotation().roll();
+        cloudKeyPoses6D->points[i].pitch = isamCurrentEstimate.at<gtsam::Pose3>(i).rotation().pitch();
+        cloudKeyPoses6D->points[i].yaw = isamCurrentEstimate.at<gtsam::Pose3>(i).rotation().yaw();
+    }
+}
+
 void saveKeyFramesAndFactor()
 {
     // compute the pose change between the current and previous frame; if it is too small, not a keyframe, otherwise a keyframe
@@ -767,26 +811,12 @@ void saveKeyFramesAndFactor()
     // loop factor (rs-loop-detect), detection based on Euclidean distance
     addLoopFactor();
     // run the optimisation
-    isam->update(gtSAMgraph, initialEstimate);
-    isam->update();
-    if (aLoopIsClosed == true) // loop factors present: run update a few more times
-    {
-        isam->update();
-        isam->update();
-        isam->update();
-        isam->update();
-        isam->update();
-    }
-    // clear the stored factor graph after update; the history is not lost, ISAM keeps it
-    gtSAMgraph.resize(0);
-    initialEstimate.clear();
+    optimizeGraph();
 
     PointType thisPose3D;
     PointTypePose thisPose6D;
     gtsam::Pose3 latestEstimate;
 
-    // optimisation result
-    isamCurrentEstimate = isam->calculateBestEstimate();
     // current frame pose result
     latestEstimate = isamCurrentEstimate.at<gtsam::Pose3>(isamCurrentEstimate.size() - 1);
 
@@ -806,9 +836,6 @@ void saveKeyFramesAndFactor()
     thisPose6D.pitch = latestEstimate.rotation().pitch();
     thisPose6D.yaw = latestEstimate.rotation().yaw();
     thisPose6D.time = lidar_end_time;
-
-    // pose covariance
-    poseCovariance = isam->marginalCovariance(isamCurrentEstimate.size() - 1);
 
     // update the ESKF state and covariance
     state_ikfom state_updated = kf.get_x(); // get cur_pose (not yet corrected)
@@ -849,19 +876,7 @@ void saveKeyFramesAndFactor()
         shared_offset_T_L_I = state_point.offset_T_L_I;
         if (aLoopIsClosed) {
             // update the poses of all variable nodes in the factor graph, i.e., all past keyframe poses
-            int numPoses = isamCurrentEstimate.size();
-            for (int i = 0; i < numPoses; ++i) {
-                cloudKeyPoses3D->points[i].x = isamCurrentEstimate.at<gtsam::Pose3>(i).translation().x();
-                cloudKeyPoses3D->points[i].y = isamCurrentEstimate.at<gtsam::Pose3>(i).translation().y();
-                cloudKeyPoses3D->points[i].z = isamCurrentEstimate.at<gtsam::Pose3>(i).translation().z();
-
-                cloudKeyPoses6D->points[i].x = cloudKeyPoses3D->points[i].x;
-                cloudKeyPoses6D->points[i].y = cloudKeyPoses3D->points[i].y;
-                cloudKeyPoses6D->points[i].z = cloudKeyPoses3D->points[i].z;
-                cloudKeyPoses6D->points[i].roll = isamCurrentEstimate.at<gtsam::Pose3>(i).rotation().roll();
-                cloudKeyPoses6D->points[i].pitch = isamCurrentEstimate.at<gtsam::Pose3>(i).rotation().pitch();
-                cloudKeyPoses6D->points[i].yaw = isamCurrentEstimate.at<gtsam::Pose3>(i).rotation().yaw();
-            }
+            correctKeyPosesFromEstimate();
         }
     }
 
