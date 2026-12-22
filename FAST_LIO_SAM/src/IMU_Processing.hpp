@@ -304,6 +304,11 @@ inline void ImuProcess::UndistortPcl(const MeasureGroup &meas, esekfom::esekf<st
   last_imu_ = meas.imu.back(); // keep the last imu sample as the previous one, the start of the next forward propagation
   last_lidar_end_time_ = pcl_end_time;// keep the cloud end time as the previous frame end time
 
+  if (pcl_out.points.empty()) // nothing to undistort; the state is already propagated to the scan end
+  {
+    return;
+  }
+
   /*** undistort each lidar point (backward propagation) ***/
   auto it_pcl = pcl_out.points.end() - 1;// iterate over points backwards (time large to small); the cloud is already sorted by ascending time
   for (auto it_kp = IMUpose.end() - 1; it_kp != IMUpose.begin(); it_kp--) // iterate over imu poses backwards
