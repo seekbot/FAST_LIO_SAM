@@ -40,7 +40,6 @@
 #include <fstream>
 #include <csignal>
 #include <unistd.h>
-#include <so3_math.h>
 #include <rclcpp/rclcpp.hpp>
 #include <Eigen/Core>
 #include "IMU_Processing.hpp"
@@ -2168,10 +2167,10 @@ void h_share_model(state_ikfom &s, esekfom::dyn_share_datastruct<double> &ekfom_
         const PointType &laser_p = laserCloudOri->points[i]; // plane feature point, lidar frame
         V3D point_this_be(laser_p.x, laser_p.y, laser_p.z);
         M3D point_be_crossmat;
-        point_be_crossmat << SKEW_SYM_MATRX(point_this_be);
+        point_be_crossmat = fast_lio_sam::core::Skew(point_this_be);
         V3D point_this = s.offset_R_L_I * point_this_be + s.offset_T_L_I; // point coordinates in the current imu frame
         M3D point_crossmat;
-        point_crossmat << SKEW_SYM_MATRX(point_this); // skew-symmetric matrix of the point in the current imu frame
+        point_crossmat = fast_lio_sam::core::Skew(point_this); // skew-symmetric matrix of the point in the current imu frame
 
         /*** get the normal vector of closest surface/corner ***/
         const PointType &norm_p = corr_normvect->points[i];

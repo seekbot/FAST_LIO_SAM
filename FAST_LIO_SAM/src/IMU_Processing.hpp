@@ -7,7 +7,6 @@
 #include <csignal>
 #include <cassert>
 #include <rclcpp/rclcpp.hpp>
-#include <so3_math.h>
 #include <Eigen/Eigen>
 #include <common_lib.h>
 #include <pcl/common/io.h>
@@ -22,7 +21,6 @@
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <geometry_msgs/msg/vector3.hpp>
 
-#include "use-ikfom.hpp"
 #include "fast_lio_sam/core/estimation/process_model.hpp"
 
 /// *************Preconfiguration

@@ -1,7 +1,10 @@
-#ifndef USE_IKFOM_H
-#define USE_IKFOM_H
+#ifndef FAST_LIO_SAM_CORE_ESTIMATION_FILTER_STATE_HPP_
+#define FAST_LIO_SAM_CORE_ESTIMATION_FILTER_STATE_HPP_
 
 #include <IKFoM_toolkit/esekfom/esekfom.hpp>
+
+namespace fast_lio_sam {
+namespace core {
 
 typedef MTK::vect<3, double> vect3;
 typedef MTK::SO3<double> SO3;
@@ -45,7 +48,7 @@ inline vect3 SO3ToEuler(const SO3 &orient)
 	double test = q_data[3]*q_data[1] - q_data[2]*q_data[0];
 
 	if (test > 0.49999*unit) { // singularity at north pole
-	
+
 		_ang << 2 * std::atan2(q_data[0], q_data[3]), M_PI/2, 0;
 		double temp[3] = {_ang[0] * 57.3, _ang[1] * 57.3, _ang[2] * 57.3};
 		vect3 euler_ang(temp, 3);
@@ -57,7 +60,7 @@ inline vect3 SO3ToEuler(const SO3 &orient)
 		vect3 euler_ang(temp, 3);
 		return euler_ang;
 	}
-		
+
 	_ang <<
 			std::atan2(2*q_data[0]*q_data[3]+2*q_data[1]*q_data[2] , -sqx - sqy + sqz + sqw),
 			std::asin (2*test/unit),
@@ -68,4 +71,7 @@ inline vect3 SO3ToEuler(const SO3 &orient)
 	return euler_ang;
 }
 
-#endif
+}  // namespace core
+}  // namespace fast_lio_sam
+
+#endif  // FAST_LIO_SAM_CORE_ESTIMATION_FILTER_STATE_HPP_

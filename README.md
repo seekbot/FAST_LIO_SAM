@@ -181,6 +181,7 @@ versions together.
 | 11 | phase 3 regression comparator `tools/compare_runs_ros2.py` against the frozen baseline (`0221db1`, runs `N_1`–`N_5`) | done (P0.5 3.0, accepted 2026-12-21: 33 + 47 validation checks) |
 | 12 | build structure: headers safe in several translation units, ikd-Tree and IKFoM in `third_party/` (SYSTEM includes), ROS-free static library `fast_lio_sam_core` with the IKFoM process model (`include/fast_lio_sam/core/`, `src/core/`) | done (P0.5 3.1: 5 of 5 replays IDENTICAL to `N_1`) |
 | 13 | LiDAR preprocessing in the ROS-free core (P0.5 3.2) | done: feature extraction removed (D18), empty-scan guard (D19), core `LidarPreprocessor` and ROS conversion with unit tests, `preprocess.cpp/.h` removed (D20, D21); 3 of 3 replays IDENTICAL to `N_1` |
+| 14 | IMU processing in the ROS-free core (P0.5 3.3) | in progress: filter state and SO(3) functions moved to `core/estimation/` (from `use-ikfom.hpp`, `so3_math.h`; unused `StatesGroup`, `RotMtoEuler`, `skew_sym_mat` dropped); next `ImuProcessor` with unit tests |
 
 **Differences from `ros1-ref` so far:**
 
@@ -278,6 +279,14 @@ intensities are not checked; validating them against real drivers is a future co
   validated.
 - The flush relies on the services running in the main thread between scans (single-threaded executor, D6).
   A multi-threaded executor must keep that serialisation or give the flush another owner.
+- **Deskewing moves the earliest point of a scan several times** (upstream defect, kept for now). When the loop
+  over the points reaches the earliest one, `break` ends only the inner loop, so the outer loop moves that point
+  again for every earlier IMU interval.
+  - **Affected:** one point per scan, when the earliest point lies after the first IMU interval. Measured on
+    the snapshot data of `smoke_loop_A`: 406 of 407 scans.
+  - **Size:** 3.3 m error of that point in a synthetic test with known motion.
+  - **Fix:** `return` instead of `break`. It changes the regression outputs, so it is a separate behaviour change,
+    made before the snapshot LiDAR mode is added (P0.5 3.13).
 - Log text kept from upstream, including the typo `ISMA2 Update` (fixed later, with the comparison
   scripts).
 
