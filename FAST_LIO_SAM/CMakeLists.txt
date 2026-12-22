@@ -78,7 +78,6 @@ rosidl_generate_interfaces(${PROJECT_NAME}
 )
 
 add_library(ikd_Tree third_party/ikd-Tree/ikd_Tree.cpp)
-add_library(preprocess src/preprocess.cpp)
 # ROS-free estimator code
 add_library(fast_lio_sam_core STATIC
   src/core/preprocessing/lidar_preprocessor.cpp
@@ -86,8 +85,15 @@ add_library(fast_lio_sam_core STATIC
 )
 target_compile_options(fast_lio_sam_core PRIVATE -Wall -Wextra -Wpedantic)
 set_target_properties(fast_lio_sam_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
-target_link_libraries(preprocess
-  rclcpp::rclcpp
+
+# ROS message conversion
+add_library(fast_lio_sam_ros STATIC
+  src/ros/lidar_conversion.cpp
+)
+target_compile_options(fast_lio_sam_ros PRIVATE -Wall -Wextra -Wpedantic)
+set_target_properties(fast_lio_sam_ros PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_link_libraries(fast_lio_sam_ros
+  fast_lio_sam_core
   ${sensor_msgs_TARGETS}
   pcl_conversions::pcl_conversions
 )
@@ -97,7 +103,7 @@ rosidl_get_typesupport_target(cpp_typesupport_target ${PROJECT_NAME} rosidl_type
 target_link_libraries(fastlio_sam_mapping
   ${PCL_LIBRARIES}
   ikd_Tree
-  preprocess
+  fast_lio_sam_ros
   fast_lio_sam_core
   gtsam
   "${cpp_typesupport_target}"
@@ -118,13 +124,16 @@ if(FAST_LIO_SAM_GNSS)
 endif()
 
 install(TARGETS fastlio_sam_mapping DESTINATION lib/${PROJECT_NAME})
-install(TARGETS ikd_Tree preprocess LIBRARY DESTINATION lib)
+install(TARGETS ikd_Tree LIBRARY DESTINATION lib)
 install(DIRECTORY launch config DESTINATION share/${PROJECT_NAME})
 
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
   ament_add_gtest(test_lidar_preprocessor test/test_lidar_preprocessor.cpp)
   target_link_libraries(test_lidar_preprocessor fast_lio_sam_core ${PCL_LIBRARIES})
+
+  ament_add_gtest(test_lidar_conversion test/test_lidar_conversion.cpp)
+  target_link_libraries(test_lidar_conversion fast_lio_sam_ros ${PCL_LIBRARIES})
 endif()
 
 ament_package()

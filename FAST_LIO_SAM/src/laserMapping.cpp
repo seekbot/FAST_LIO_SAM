@@ -58,7 +58,8 @@
 #include <tf2_ros/transform_broadcaster.h>
 #include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
 #include <geometry_msgs/msg/vector3.hpp>
-#include "preprocess.h"
+#include "fast_lio_sam/core/common/point_types.hpp"
+#include "fast_lio_sam/ros/lidar_conversion.hpp"
 #include <ikd-Tree/ikd_Tree.h>
 
 #include <std_msgs/msg/header.hpp>
@@ -189,7 +190,10 @@ nav_msgs::msg::Odometry odomAftMapped;
 geometry_msgs::msg::Quaternion geoQuat;
 geometry_msgs::msg::PoseStamped msg_body_pose;
 
-shared_ptr<Preprocess> p_pre(new Preprocess());
+typedef fast_lio_sam::core::PosePoint PointTypePose;
+int lidar_type = 0; // fast_lio_sam::ros::LidarType
+fast_lio_sam::core::LidarPreprocessorParams preprocess_params;
+std::unique_ptr<fast_lio_sam::core::LidarPreprocessor> preprocessor;    // created in main()
 shared_ptr<ImuProcess> p_imu(new ImuProcess());
 
 /*back end*/
@@ -1337,7 +1341,18 @@ void standard_pcl_cbk(const sensor_msgs::msg::PointCloud2::ConstSharedPtr &msg)
     }
 
     PointCloudXYZI::Ptr ptr(new PointCloudXYZI());
-    p_pre->process(msg, ptr);
+    fast_lio_sam::ros::PreprocessScan(*msg, lidar_type, *preprocessor, *ptr);
+    const size_t raw_points = static_cast<size_t>(msg->width) * msg->height;
+    if (raw_points == 0)
+    {
+        RCLCPP_WARN(kLogger, "LiDAR scan %.6f: the message has no points",
+                    StampToSec(msg->header.stamp));
+    }
+    else if (ptr->empty())
+    {
+        RCLCPP_WARN(kLogger, "LiDAR scan %.6f: all %zu points were filtered out",
+                    StampToSec(msg->header.stamp), raw_points);
+    }
     lidar_buffer.push_back(ptr);
     time_buffer.push_back(StampToSec(msg->header.stamp));
     last_timestamp_lidar = StampToSec(msg->header.stamp);
@@ -2251,11 +2266,11 @@ int main(int argc, char **argv)
     GetParam<double>(node, "mapping.acc_cov", acc_cov, 0.1);
     GetParam<double>(node, "mapping.b_gyr_cov", b_gyr_cov, 0.0001);
     GetParam<double>(node, "mapping.b_acc_cov", b_acc_cov, 0.0001);
-    GetParam<double>(node, "preprocess.blind", p_pre->blind, 0.01);
-    GetParam<int>(node, "preprocess.lidar_type", p_pre->lidar_type, AVIA);
-    GetParam<int>(node, "preprocess.scan_line", p_pre->N_SCANS, 16);
-    GetParam<int>(node, "preprocess.scan_rate", p_pre->SCAN_RATE, 10);
-    GetParam<int>(node, "point_filter_num", p_pre->point_filter_num, 2);
+    GetParam<double>(node, "preprocess.blind", preprocess_params.blind, 0.01);
+    GetParam<int>(node, "preprocess.lidar_type", lidar_type, 1);
+    GetParam<int>(node, "preprocess.scan_line", preprocess_params.scan_line, 16);
+    GetParam<int>(node, "preprocess.scan_rate", preprocess_params.scan_rate, 10);
+    GetParam<int>(node, "point_filter_num", preprocess_params.point_filter_num, 2);
     bool feature_extract_enable = false;
     GetParam<bool>(node, "feature_extract_enable", feature_extract_enable, false);
     GetParam<bool>(node, "runtime_pos_log_enable", runtime_pos_log, 0);
@@ -2264,10 +2279,27 @@ int main(int argc, char **argv)
     GetParam<int>(node, "pcd_save.interval", pcd_save_interval, -1);
     GetParam<vector<double>>(node, "mapping.extrinsic_T", extrinT, vector<double>());
     GetParam<vector<double>>(node, "mapping.extrinsic_R", extrinR, vector<double>());
-    cout << "p_pre->lidar_type " << p_pre->lidar_type << endl;
+    cout << "p_pre->lidar_type " << lidar_type << endl;
     if (feature_extract_enable)
     {
         RCLCPP_FATAL(kLogger, "feature_extract_enable: true is not supported, feature extraction was removed");
+        rclcpp::shutdown();
+        return 1;
+    }
+    if (!fast_lio_sam::ros::IsSupportedLidar(lidar_type))
+    {
+        RCLCPP_FATAL(kLogger, "preprocess.lidar_type %d is not supported "
+                     "(2 Velodyne, 3 Ouster, 4 RoboSense)", lidar_type);
+        rclcpp::shutdown();
+        return 1;
+    }
+    try
+    {
+        preprocessor = std::make_unique<fast_lio_sam::core::LidarPreprocessor>(preprocess_params);
+    }
+    catch (const std::invalid_argument &error)
+    {
+        RCLCPP_FATAL(kLogger, "%s", error.what());
         rclcpp::shutdown();
         return 1;
     }
@@ -2399,12 +2431,6 @@ int main(int argc, char **argv)
         cout << "~~~~" << ROOT_DIR << " doesn't exist" << endl;
 
     /*** ROS subscribe initialization ***/
-    if (p_pre->lidar_type == AVIA)
-    {
-        RCLCPP_FATAL(kLogger, "lidar_type 1 (Livox) is not supported in the ROS 2 port");
-        rclcpp::shutdown();
-        return 1;
-    }
     auto sub_pcl = node->create_subscription<sensor_msgs::msg::PointCloud2>(lid_topic, 200000, standard_pcl_cbk);
     auto sub_imu = node->create_subscription<sensor_msgs::msg::Imu>(imu_topic, 200000, imu_cbk);
     auto pubLaserCloudFull = node->create_publisher<sensor_msgs::msg::PointCloud2>("/cloud_registered", 100000);        // dense cloud in the world frame
