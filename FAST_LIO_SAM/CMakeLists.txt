@@ -65,12 +65,11 @@ endif()
 
 message(Eigen: ${EIGEN3_INCLUDE_DIR})
 
-include_directories(
+include_directories(include)
+include_directories(SYSTEM   # third-party code
   ${EIGEN3_INCLUDE_DIR}
   ${PCL_INCLUDE_DIRS}
-  include)
-
-include_directories(SYSTEM third_party)   # ikd-Tree, IKFoM: unmodified upstream code
+  third_party)               # ikd-Tree, IKFoM: unmodified upstream code
 
 rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/Pose6D.msg"
@@ -82,6 +81,7 @@ add_library(ikd_Tree third_party/ikd-Tree/ikd_Tree.cpp)
 add_library(preprocess src/preprocess.cpp)
 # ROS-free estimator code
 add_library(fast_lio_sam_core STATIC
+  src/core/preprocessing/lidar_preprocessor.cpp
   src/core/estimation/process_model.cpp
 )
 target_compile_options(fast_lio_sam_core PRIVATE -Wall -Wextra -Wpedantic)
@@ -120,5 +120,11 @@ endif()
 install(TARGETS fastlio_sam_mapping DESTINATION lib/${PROJECT_NAME})
 install(TARGETS ikd_Tree preprocess LIBRARY DESTINATION lib)
 install(DIRECTORY launch config DESTINATION share/${PROJECT_NAME})
+
+if(BUILD_TESTING)
+  find_package(ament_cmake_gtest REQUIRED)
+  ament_add_gtest(test_lidar_preprocessor test/test_lidar_preprocessor.cpp)
+  target_link_libraries(test_lidar_preprocessor fast_lio_sam_core ${PCL_LIBRARIES})
+endif()
 
 ament_package()
