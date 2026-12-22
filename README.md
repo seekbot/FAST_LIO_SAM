@@ -56,6 +56,105 @@ the first scan; with the default 0.2 s, the first scan can be lost and the run s
 | U7 | messages published before the subscriber connects are lost (startup scan loss) |
 | U9 | the save services never create their directory (`$HOME` + `savePCDDirectory` or + `destination`): if it is missing, `/save_pose` prints `open csv file error`, writes nothing and still answers; `/save_map` throws an uncaught `pcl::IOException` (`[pcl::PCDWriter::writeBinary] Error during open!`), the ROS 2 node aborts (exit −6) and the call is never answered. Replays avoid it (the runner creates the directory, checks it is writable and bounds every service call); the code fix belongs to the later saving refactoring |
 
+## Architecture (phase 3 target)
+
+Approved 2026-12-22. The code is moved out of `laserMapping.cpp` step by step; a file exists only once
+its step (number in the tree) is done. Two namespaces: `fast_lio_sam::core` (ROS-free, one library
+`fast_lio_sam_core`) and `fast_lio_sam::ros` (`fast_lio_sam_ros` library from 3.2.4).
+
+```text
+include/fast_lio_sam/core/        (.cpp mirrored in src/core/ where needed)
+  common/
+    point_types.hpp               3.2.3b  ScanPoint, ScanCloud; PosePoint in 3.2.4
+    measurement.hpp               3.3     ImuSample, MeasureGroup
+  preprocessing/
+    raw_points.hpp                3.2.3b  Velodyne, RoboSense, Ouster message layouts
+    lidar_preprocessor.hpp        3.2.3b  snapshot mode added in 3.13
+  estimation/
+    process_model.hpp             3.2.3a  IMU process model of the filter
+    filter_state.hpp              3.3     from use-ikfom.hpp
+    so3_math.hpp                  3.3     from so3_math.h
+    imu_processor.hpp             3.3     filter prediction and deskewing
+    lio_frontend.hpp              3.4     iterated filter update, plane residuals
+    frontend_registry.hpp         3.4     one estimator per process
+  mapping/
+    local_map.hpp                 3.4     ikd-Tree and its map box
+    keyframe_store.hpp            3.5
+  optimization/
+    pose_graph.hpp                3.5     iSAM2 and the factors
+    loop_constraint.hpp           3.6     plain data, no PoseGraph or iSAM2 include
+  loop_closure/
+    loop_closer.hpp               3.6     keyframe search, ICP, own worker
+  io/
+    map_snapshot.hpp              3.7     immutable copy
+    map_saver.hpp                 3.7
+  runtime/
+    estimator.hpp                 3.8     single-writer facade
+    measurement_buffer.hpp        3.9
+    estimator_worker.hpp          3.9
+    save_request.hpp              3.9
+include/fast_lio_sam/ros/         (mirrored in src/ros/)
+  lidar_conversion.hpp            3.2.4
+  message_conversion.hpp          3.3     IMU messages, time stamps
+  laser_mapping_node.hpp          3.9     component, TF, callbacks, publishers
+  parameters.hpp                  3.10    ROS declaration of the core parameter structs
+test/                             one test_<name>.cpp per tested file
+third_party/                      IKFoM_toolkit, ikd-Tree (unmodified)
+```
+
+**Compile-time dependencies** (who includes whose headers; no cycles):
+
+```mermaid
+flowchart TD
+  ros["ros/"] --> runtime
+  ros --> preprocessing
+  ros --> io
+  ros -. parameter structs only .-> estimation
+  ros -. parameter structs only .-> mapping
+  ros -. parameter structs only .-> optimization
+  ros -. parameter structs only .-> loop_closure
+  runtime --> estimation
+  runtime --> loop_closure
+  runtime --> optimization
+  runtime --> mapping
+  runtime --> io
+  estimation --> mapping
+  loop_closure --> mapping
+  loop_closure -- LoopConstraint --> optimization
+  preprocessing --> common
+  mapping --> common
+  optimization --> common
+  io --> common
+```
+
+`estimation`, `loop_closure`, `runtime` and `ros` also use `common`, which holds only data types needed by
+at least two subsystems. Each algorithm's parameter struct sits in its own header; `ros/parameters.hpp`
+declares the ROS parameters and fills the structs.
+
+**Runtime data flow** (who passes data to whom; not the same as the includes):
+
+```mermaid
+flowchart LR
+  L[LiDAR message] --> C["LiDAR callback, ros/<br/>converts the message, then calls<br/>core LidarPreprocessor"]
+  C -->|filtered ScanCloud + stamp| B[(MeasurementBuffer)]
+  I[IMU message] --> D["IMU callback, ros/<br/>converts to ImuSample"] --> B
+  B -->|MeasureGroup: one scan and its IMU samples| E["estimator thread: Estimator<br/>ImuProcessor, LioFrontend, PoseGraph"]
+  E -->|keyframes| K[LoopCloser worker]
+  K -->|LoopConstraint| E
+  R[save request] --> E
+  E -->|MapSnapshot| S["service thread: MapSaver"] --> F[(files)]
+```
+
+- **Preprocessing runs in the LiDAR callback**, before buffering. The estimator receives filtered scans
+  and never includes `preprocessing/`. Until 3.9 this is `standard_pcl_cbk` with `lidar_buffer` and
+  `sync_packages` in `laserMapping.cpp`, on the same thread as the filter.
+- **IMU processing is part of the filter** (`estimation/`): it runs the prediction step, and deskewing uses
+  the predicted poses.
+- **Corrections go through the `Estimator`:** the pose graph returns corrected poses; the estimator hands
+  them to the keyframes, the filter and the local map. Only the estimator thread writes this state.
+- **Saving:** pending loops are flushed and the snapshot is taken on the estimator thread, in order with the
+  scans; files are written from the immutable snapshot outside every estimator lock.
+
 ## ROS 2 port (branch `ros2`, in progress)
 
 Behaviour-preserving migration of the ROS layer to ROS 2 Kilted: estimation mathematics and code
