@@ -2256,7 +2256,8 @@ int main(int argc, char **argv)
     GetParam<int>(node, "preprocess.scan_line", p_pre->N_SCANS, 16);
     GetParam<int>(node, "preprocess.scan_rate", p_pre->SCAN_RATE, 10);
     GetParam<int>(node, "point_filter_num", p_pre->point_filter_num, 2);
-    GetParam<bool>(node, "feature_extract_enable", p_pre->feature_enabled, false);
+    bool feature_extract_enable = false;
+    GetParam<bool>(node, "feature_extract_enable", feature_extract_enable, false);
     GetParam<bool>(node, "runtime_pos_log_enable", runtime_pos_log, 0);
     GetParam<bool>(node, "mapping.extrinsic_est_en", extrinsic_est_en, true);
     GetParam<bool>(node, "pcd_save.pcd_save_en", pcd_save_en, false);
@@ -2264,6 +2265,12 @@ int main(int argc, char **argv)
     GetParam<vector<double>>(node, "mapping.extrinsic_T", extrinT, vector<double>());
     GetParam<vector<double>>(node, "mapping.extrinsic_R", extrinR, vector<double>());
     cout << "p_pre->lidar_type " << p_pre->lidar_type << endl;
+    if (feature_extract_enable)
+    {
+        RCLCPP_FATAL(kLogger, "feature_extract_enable: true is not supported, feature extraction was removed");
+        rclcpp::shutdown();
+        return 1;
+    }
 
     GetParam<float>(node, "odometrySurfLeafSize", odometrySurfLeafSize, 0.2);
     GetParam<float>(node, "mappingCornerLeafSize", mappingCornerLeafSize, 0.2);

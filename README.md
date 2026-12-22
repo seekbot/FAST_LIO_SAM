@@ -81,6 +81,7 @@ versions together.
 | 10 | insert pending loop factors before saving (U5, D17): helpers `optimizeGraph`, `correctKeyPosesFromEstimate`, then `flushPendingLoops` | done (P0.5 2.7) |
 | 11 | phase 3 regression comparator `tools/compare_runs_ros2.py` against the frozen baseline (`0221db1`, runs `N_1`–`N_5`) | done (P0.5 3.0, accepted 2026-12-21: 33 + 47 validation checks) |
 | 12 | build structure: headers safe in several translation units, ikd-Tree and IKFoM in `third_party/` (SYSTEM includes), ROS-free static library `fast_lio_sam_core` with the IKFoM process model (`include/fast_lio_sam/core/`, `src/core/`) | done (P0.5 3.1: 5 of 5 replays IDENTICAL to `N_1`) |
+| 13 | LiDAR preprocessing in the ROS-free core (P0.5 3.2) | in progress: feature extraction removed (D18); next the empty-scan guard |
 
 **Differences from `ros1-ref` so far:**
 
@@ -104,6 +105,7 @@ versions together.
 | D15 | GNSS extrinsics read only with GNSS on, after the checks below | upstream read past empty vectors when not configured |
 | D16 | LiDAR–IMU extrinsics (`mapping.extrinsic_T`, `mapping.extrinsic_R`) checked: 3 and 9 finite values, max\|RᵀR − I\| ≤ 10⁻³ and \|det R − 1\| ≤ 10⁻³ (`kRotationTolerance`); missing or invalid values stop the node with an error, never replaced by identity or zero | same out-of-bounds read as D15 when the parameter is missing |
 | D17 | **behaviour change (U5):** `/save_pose` and `/save_map` first call `flushPendingLoops()`. It waits for a running loop pass (`loopPassMtx`, held by the loop thread around each pass), evaluates the last keyframe once, inserts any queued loop factor, runs the same iSAM2 updates as at a loop keyframe, corrects all keyframe poses, moves the filter pose rigidly with the last keyframe (T_c' = T_ln·T_lo⁻¹·T_c; velocity, biases, gravity and P kept), and rebuilds the path and the ikd-Tree. With nothing pending it changes nothing. Lock order: `loopPassMtx`, then `mtx` | an accepted loop was otherwise lost from the saved result. On `smoke_loop_A`: loop (37,4) inserted once, before the files are written; everything before the save byte-identical to `9de4452`; no-pending case byte-identical |
+| D18 | **capability removed:** LOAM-style feature extraction (`give_feature` and its helpers). `feature_extract_enable` stays declared (default `false`) and `true` stops the node at startup (exit 1) | never used here: FAST-LIO2 registers raw points directly; the code read a threshold (`disB`) that was never set |
 
 Build settings are otherwise upstream's: its `CMAKE_BUILD_TYPE "Realese"` matches no build type, so
 the code is compiled with `-O3` and without `NDEBUG` whatever colcon passes, as in ROS 1.
