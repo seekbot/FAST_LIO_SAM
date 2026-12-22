@@ -181,7 +181,7 @@ versions together.
 | 11 | phase 3 regression comparator `tools/compare_runs_ros2.py` against the frozen baseline (`0221db1`, runs `N_1`–`N_5`) | done (P0.5 3.0, accepted 2026-12-21: 33 + 47 validation checks) |
 | 12 | build structure: headers safe in several translation units, ikd-Tree and IKFoM in `third_party/` (SYSTEM includes), ROS-free static library `fast_lio_sam_core` with the IKFoM process model (`include/fast_lio_sam/core/`, `src/core/`) | done (P0.5 3.1: 5 of 5 replays IDENTICAL to `N_1`) |
 | 13 | LiDAR preprocessing in the ROS-free core (P0.5 3.2) | done: feature extraction removed (D18), empty-scan guard (D19), core `LidarPreprocessor` and ROS conversion with unit tests, `preprocess.cpp/.h` removed (D20, D21); 3 of 3 replays IDENTICAL to `N_1` |
-| 14 | IMU processing in the ROS-free core (P0.5 3.3) | in progress: filter state and SO(3) functions moved to `core/estimation/` (from `use-ikfom.hpp`, `so3_math.h`; unused `StatesGroup`, `RotMtoEuler`, `skew_sym_mat` dropped); next `ImuProcessor` with unit tests |
+| 14 | IMU processing in the ROS-free core (P0.5 3.3) | in progress: filter state and SO(3) functions moved to `core/estimation/` (from `use-ikfom.hpp`, `so3_math.h`; unused `StatesGroup`, `RotMtoEuler`, `skew_sym_mat` dropped); core `ImuProcessor` with known-motion unit tests added, not used by the node yet; next the node switches to it |
 
 **Differences from `ros1-ref` so far:**
 

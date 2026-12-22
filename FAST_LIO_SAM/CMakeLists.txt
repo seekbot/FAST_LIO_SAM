@@ -81,9 +81,15 @@ add_library(ikd_Tree third_party/ikd-Tree/ikd_Tree.cpp)
 # ROS-free estimator code
 add_library(fast_lio_sam_core STATIC
   src/core/preprocessing/lidar_preprocessor.cpp
+  src/core/estimation/imu_processor.cpp
   src/core/estimation/process_model.cpp
 )
 target_compile_options(fast_lio_sam_core PRIVATE -Wall -Wextra -Wpedantic)
+
+# IKFoM's predict() triggers a false positive when inlined here
+set_source_files_properties(src/core/estimation/imu_processor.cpp
+  PROPERTIES COMPILE_OPTIONS -Wno-maybe-uninitialized
+)
 set_target_properties(fast_lio_sam_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 # ROS message conversion
@@ -131,6 +137,9 @@ if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
   ament_add_gtest(test_lidar_preprocessor test/test_lidar_preprocessor.cpp)
   target_link_libraries(test_lidar_preprocessor fast_lio_sam_core ${PCL_LIBRARIES})
+
+  ament_add_gtest(test_imu_processor test/test_imu_processor.cpp)
+  target_link_libraries(test_imu_processor fast_lio_sam_core ${PCL_LIBRARIES})
 
   ament_add_gtest(test_lidar_conversion test/test_lidar_conversion.cpp)
   target_link_libraries(test_lidar_conversion fast_lio_sam_ros ${PCL_LIBRARIES})

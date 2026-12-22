@@ -35,6 +35,9 @@ MTK_BUILD_MANIFOLD(process_noise_ikfom,
 ((vect3, nba))
 );
 
+// Iterated error-state Kalman filter on state_ikfom
+using Filter = esekfom::esekf<state_ikfom, 12, input_ikfom>;
+
 inline vect3 SO3ToEuler(const SO3 &orient)
 {
 	Eigen::Matrix<double, 3, 1> _ang;
