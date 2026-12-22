@@ -2372,7 +2372,10 @@ int main(int argc, char **argv)
     double epsi[23] = {0.001};
     fill(epsi, epsi + 23, 0.001);
     /// initialise; h_share_model defines the plane search and residual computation
-    kf.init_dyn_share(get_f, df_dx, df_dw, h_share_model, NUM_MAX_ITERATIONS, epsi);
+    kf.init_dyn_share(fast_lio_sam::core::ProcessModel,
+                      fast_lio_sam::core::ProcessModelJacobianX,
+                      fast_lio_sam::core::ProcessModelJacobianW,
+                      h_share_model, NUM_MAX_ITERATIONS, epsi);
 
     /*** debug record ***/
     FILE *fp;

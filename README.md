@@ -80,6 +80,7 @@ versions together.
 | 9 | replay tools: startup check `tools/start_check_ros2.py`, readiness gate `tools/replay_ready_ros2.py`, runner `tools/replay_ros2.sh` | done (2.4.8: 3/3 confirmation runs main) |
 | 10 | insert pending loop factors before saving (U5, D17): helpers `optimizeGraph`, `correctKeyPosesFromEstimate`, then `flushPendingLoops` | done (P0.5 2.7) |
 | 11 | phase 3 regression comparator `tools/compare_runs_ros2.py` against the frozen baseline (`0221db1`, runs `N_1`–`N_5`) | done (P0.5 3.0, accepted 2026-12-21: 33 + 47 validation checks) |
+| 12 | build structure: headers safe in several translation units, ikd-Tree and IKFoM in `third_party/` (SYSTEM includes), ROS-free static library `fast_lio_sam_core` with the IKFoM process model (`include/fast_lio_sam/core/`, `src/core/`) | done (P0.5 3.1: 5 of 5 replays IDENTICAL to `N_1`) |
 
 **Differences from `ros1-ref` so far:**
 

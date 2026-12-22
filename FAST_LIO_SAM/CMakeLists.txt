@@ -80,6 +80,9 @@ rosidl_generate_interfaces(${PROJECT_NAME}
 
 add_library(ikd_Tree third_party/ikd-Tree/ikd_Tree.cpp)
 add_library(preprocess src/preprocess.cpp)
+add_library(fast_lio_sam_core STATIC src/core/process_model.cpp)  # ROS-free estimator code
+target_compile_options(fast_lio_sam_core PRIVATE -Wall -Wextra -Wpedantic)
+set_target_properties(fast_lio_sam_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_link_libraries(preprocess
   rclcpp::rclcpp
   ${sensor_msgs_TARGETS}
@@ -92,6 +95,7 @@ target_link_libraries(fastlio_sam_mapping
   ${PCL_LIBRARIES}
   ikd_Tree
   preprocess
+  fast_lio_sam_core
   gtsam
   "${cpp_typesupport_target}"
   rclcpp::rclcpp

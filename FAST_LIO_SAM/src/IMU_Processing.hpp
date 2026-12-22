@@ -21,7 +21,9 @@
 #include <sensor_msgs/msg/imu.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <geometry_msgs/msg/vector3.hpp>
+
 #include "use-ikfom.hpp"
+#include "fast_lio_sam/core/process_model.hpp"
 
 /// *************Preconfiguration
 
@@ -85,7 +87,7 @@ inline ImuProcess::ImuProcess()
     : b_first_frame_(true), imu_need_init_(true), start_timestamp_(-1)
 {
   init_iter_num = 1;
-  Q = process_noise_cov();
+  Q = fast_lio_sam::core::ProcessNoiseCovariance();
   cov_acc       = V3D(0.1, 0.1, 0.1);
   cov_gyr       = V3D(0.1, 0.1, 0.1);
   cov_bias_gyr  = V3D(0.0001, 0.0001, 0.0001);
