@@ -1,5 +1,5 @@
-#ifndef FAST_LIO_SAM_CORE_PROCESS_MODEL_HPP_
-#define FAST_LIO_SAM_CORE_PROCESS_MODEL_HPP_
+#ifndef FAST_LIO_SAM_CORE_ESTIMATION_PROCESS_MODEL_HPP_
+#define FAST_LIO_SAM_CORE_ESTIMATION_PROCESS_MODEL_HPP_
 
 #include <Eigen/Core>
 
@@ -28,4 +28,4 @@ Eigen::Matrix<double, 24, 12> ProcessModelJacobianW(state_ikfom &s, const input_
 }  // namespace core
 }  // namespace fast_lio_sam
 
-#endif  // FAST_LIO_SAM_CORE_PROCESS_MODEL_HPP_
+#endif  // FAST_LIO_SAM_CORE_ESTIMATION_PROCESS_MODEL_HPP_
