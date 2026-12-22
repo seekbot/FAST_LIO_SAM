@@ -42,7 +42,6 @@
 #include <unistd.h>
 #include <rclcpp/rclcpp.hpp>
 #include <Eigen/Core>
-#include "IMU_Processing.hpp"
 #include <nav_msgs/msg/odometry.hpp>
 #include <nav_msgs/msg/path.hpp>
 #include <visualization_msgs/msg/marker.hpp>
@@ -57,8 +56,12 @@
 #include <tf2_ros/transform_broadcaster.h>
 #include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
 #include <geometry_msgs/msg/vector3.hpp>
+#include "common_lib.h"
 #include "fast_lio_sam/core/common/point_types.hpp"
+#include "fast_lio_sam/core/estimation/imu_processor.hpp"
+#include "fast_lio_sam/core/estimation/process_model.hpp"
 #include "fast_lio_sam/ros/lidar_conversion.hpp"
+#include "fast_lio_sam/ros/message_conversion.hpp"
 #include <ikd-Tree/ikd_Tree.h>
 
 #include <std_msgs/msg/header.hpp>
@@ -155,7 +158,7 @@ vector<double> extrinT(3, 0.0);
 vector<double> extrinR(9, 0.0);
 deque<double> time_buffer;               // lidar times
 deque<PointCloudXYZI::Ptr> lidar_buffer; // lidar (feature) data after feature extraction or interval sampling
-deque<sensor_msgs::msg::Imu::ConstSharedPtr> imu_buffer;
+deque<fast_lio_sam::core::ImuSample> imu_buffer;
 
 PointCloudXYZI::Ptr featsFromMap(new PointCloudXYZI());
 PointCloudXYZI::Ptr feats_undistort(new PointCloudXYZI());
@@ -193,7 +196,7 @@ typedef fast_lio_sam::core::PosePoint PointTypePose;
 int lidar_type = 0; // fast_lio_sam::ros::LidarType
 fast_lio_sam::core::LidarPreprocessorParams preprocess_params;
 std::unique_ptr<fast_lio_sam::core::LidarPreprocessor> preprocessor;    // created in main()
-shared_ptr<ImuProcess> p_imu(new ImuProcess());
+std::unique_ptr<fast_lio_sam::core::ImuProcessor> imu_processor;        // created in main()
 
 /*back end*/
 vector<pcl::PointCloud<PointType>::Ptr> cornerCloudKeyFrames; // corner points of all past keyframes (downsampled)
@@ -326,6 +329,8 @@ rclcpp::Service<fast_lio_sam::srv::SaveMap>::SharedPtr srvSaveMap;
 rclcpp::Service<fast_lio_sam::srv::SavePose>::SharedPtr srvSavePose;
 std::shared_ptr<tf2_ros::TransformBroadcaster> tf_broadcaster;
 const rclcpp::Logger kLogger = rclcpp::get_logger("laserMapping");
+using fast_lio_sam::ros::SecToStamp;
+using fast_lio_sam::ros::StampToSec;
 bool savePCD;               // whether to save the map
 string savePCDDirectory;    // save path
 
@@ -1366,17 +1371,17 @@ void imu_cbk(const sensor_msgs::msg::Imu::ConstSharedPtr &msg_in)
 {
     publish_count++;
     // cout<<"IMU got at: "<<msg_in->header.stamp.toSec()<<endl;
-    sensor_msgs::msg::Imu::SharedPtr msg(new sensor_msgs::msg::Imu(*msg_in));
+    fast_lio_sam::core::ImuSample sample = fast_lio_sam::ros::ToImuSample(*msg_in);
 
     // lidar and imu time difference too large and time sync on: correct the incoming imu time
     if (abs(timediff_lidar_wrt_imu) > 0.1 && time_sync_en)
     {
         // corrected imu time = time difference + original time
-        msg->header.stamp =
-            SecToStamp(timediff_lidar_wrt_imu + StampToSec(msg_in->header.stamp));
+        sample.time =
+            StampToSec(SecToStamp(timediff_lidar_wrt_imu + sample.time));
     }
 
-    double timestamp = StampToSec(msg->header.stamp);
+    double timestamp = sample.time;
 
     mtx_buffer.lock();
 
@@ -1388,7 +1393,7 @@ void imu_cbk(const sensor_msgs::msg::Imu::ConstSharedPtr &msg_in)
 
     last_timestamp_imu = timestamp; // update imu time
 
-    imu_buffer.push_back(msg);
+    imu_buffer.push_back(sample);
     mtx_buffer.unlock();
     sig_buffer.notify_all();
 }
@@ -1524,11 +1529,11 @@ bool sync_packages(MeasureGroup &meas)
     }
 
     /*** push imu data, and pop from imu buffer ***/
-    double imu_time = StampToSec(imu_buffer.front()->header.stamp); // oldest IMU time
+    double imu_time = imu_buffer.front().time; // oldest IMU time
     meas.imu.clear();
     while ((!imu_buffer.empty()) && (imu_time < lidar_end_time)) // record imu data with time before the current lidar frame's end time
     {
-        imu_time = StampToSec(imu_buffer.front()->header.stamp);
+        imu_time = imu_buffer.front().time;
         if (imu_time > lidar_end_time)
             break;
         meas.imu.push_back(imu_buffer.front()); // record the imu data within the current lidar frame into meas.imu
@@ -2391,11 +2396,14 @@ int main(int argc, char **argv)
         rclcpp::shutdown();
         return 1;
     }
-    p_imu->set_extrinsic(Lidar_T_wrt_IMU, Lidar_R_wrt_IMU);
-    p_imu->set_gyr_cov(V3D(gyr_cov, gyr_cov, gyr_cov));
-    p_imu->set_acc_cov(V3D(acc_cov, acc_cov, acc_cov)); // accelerometer covariance
-    p_imu->set_gyr_bias_cov(V3D(b_gyr_cov, b_gyr_cov, b_gyr_cov));
-    p_imu->set_acc_bias_cov(V3D(b_acc_cov, b_acc_cov, b_acc_cov));
+    fast_lio_sam::core::ImuProcessorParams imu_params;
+    imu_params.gyr_cov = gyr_cov;
+    imu_params.acc_cov = acc_cov;
+    imu_params.b_gyr_cov = b_gyr_cov;
+    imu_params.b_acc_cov = b_acc_cov;
+    imu_params.extrinsic_rot = Lidar_R_wrt_IMU;
+    imu_params.extrinsic_trans = Lidar_T_wrt_IMU;
+    imu_processor = std::make_unique<fast_lio_sam::core::ImuProcessor>(imu_params);
 
     // set the gnss extrinsic
 #ifdef FAST_LIO_SAM_GNSS
@@ -2499,7 +2507,6 @@ int main(int argc, char **argv)
             if (flg_first_scan)
             {
                 first_lidar_time = Measures.lidar_beg_time; // record the first frame's absolute time
-                p_imu->first_lidar_time = first_lidar_time; // record the first frame's absolute time
                 flg_first_scan = false;
                 continue;
             }
@@ -2515,7 +2522,13 @@ int main(int argc, char **argv)
 
             // propagate with the imu data and lidar data to undistort the cloud; interval sampling or feature extraction already done
             // feats_undistort is the undistorted cloud, lidar frame
-            p_imu->Process(Measures, kf, feats_undistort);
+            const bool was_initialized = imu_processor->initialized();
+            imu_processor->Process(Measures, kf, *feats_undistort);
+            if (!was_initialized && imu_processor->initialized())
+            {
+                RCLCPP_INFO(kLogger, "IMU Initial Done");
+                ofstream(DEBUG_FILE_DIR("imu.txt"), ios::out);  // empty file, kept until parameter cleanup
+            }
             state_point = kf.get_x();                                               // predicted body state after forward propagation
             pos_lid = state_point.pos + state_point.rot * state_point.offset_T_L_I; // lidar position in the global frame
 

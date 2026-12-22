@@ -72,7 +72,6 @@ include_directories(SYSTEM   # third-party code
   third_party)               # ikd-Tree, IKFoM: unmodified upstream code
 
 rosidl_generate_interfaces(${PROJECT_NAME}
-  "msg/Pose6D.msg"
   "srv/SaveMap.srv"
   "srv/SavePose.srv"
 )
@@ -95,6 +94,7 @@ set_target_properties(fast_lio_sam_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 # ROS message conversion
 add_library(fast_lio_sam_ros STATIC
   src/ros/lidar_conversion.cpp
+  src/ros/message_conversion.cpp
 )
 target_compile_options(fast_lio_sam_ros PRIVATE -Wall -Wextra -Wpedantic)
 set_target_properties(fast_lio_sam_ros PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -143,6 +143,9 @@ if(BUILD_TESTING)
 
   ament_add_gtest(test_lidar_conversion test/test_lidar_conversion.cpp)
   target_link_libraries(test_lidar_conversion fast_lio_sam_ros ${PCL_LIBRARIES})
+
+  ament_add_gtest(test_message_conversion test/test_message_conversion.cpp)
+  target_link_libraries(test_message_conversion fast_lio_sam_ros ${PCL_LIBRARIES})
 endif()
 
 ament_package()

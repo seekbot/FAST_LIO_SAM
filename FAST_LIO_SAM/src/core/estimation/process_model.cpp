@@ -3,19 +3,6 @@
 namespace fast_lio_sam {
 namespace core {
 
-MTK::get_cov<process_noise_ikfom>::type ProcessNoiseCovariance()
-{
-    MTK::get_cov<process_noise_ikfom>::type cov =
-        MTK::get_cov<process_noise_ikfom>::type::Zero();
-    MTK::setDiagonal<process_noise_ikfom, vect3, 0>(cov, &process_noise_ikfom::ng, kGyroNoiseVar);
-    MTK::setDiagonal<process_noise_ikfom, vect3, 3>(cov, &process_noise_ikfom::na, kAccNoiseVar);
-    MTK::setDiagonal<process_noise_ikfom, vect3, 6>(cov, &process_noise_ikfom::nbg,
-                                                    kGyroBiasNoiseVar);
-    MTK::setDiagonal<process_noise_ikfom, vect3, 9>(cov, &process_noise_ikfom::nba,
-                                                    kAccBiasNoiseVar);
-    return cov;
-}
-
 Eigen::Matrix<double, 24, 1> ProcessModel(state_ikfom &s, const input_ikfom &in)
 {
     Eigen::Matrix<double, 24, 1> res = Eigen::Matrix<double, 24, 1>::Zero();

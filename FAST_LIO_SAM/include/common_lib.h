@@ -6,11 +6,9 @@
 #include <pcl/point_cloud.h>
 #include <cmath>
 #include <deque>
-#include <builtin_interfaces/msg/time.hpp>
-#include <fast_lio_sam/msg/pose6_d.hpp>
-#include <sensor_msgs/msg/imu.hpp>
 #include <nav_msgs/msg/odometry.hpp>
 
+#include "fast_lio_sam/core/common/measurement.hpp"
 #include "fast_lio_sam/core/estimation/filter_state.hpp"
 #include "fast_lio_sam/core/estimation/so3_math.hpp"
 
@@ -20,6 +18,7 @@ using namespace Eigen;
 // core names used by the node code that has not been moved yet
 using fast_lio_sam::core::Exp;
 using fast_lio_sam::core::Log;
+using fast_lio_sam::core::MeasureGroup;
 using fast_lio_sam::core::SO3ToEuler;
 using fast_lio_sam::core::input_ikfom;
 using fast_lio_sam::core::state_ikfom;
@@ -46,7 +45,6 @@ using fast_lio_sam::core::vect3;
 #define STD_VEC_FROM_EIGEN(mat)  vector<decltype(mat)::Scalar> (mat.data(), mat.data() + mat.rows() * mat.cols())
 #define DEBUG_FILE_DIR(name)     (string(string(ROOT_DIR) + "Log/"+ name))
 
-typedef fast_lio_sam::msg::Pose6D Pose6D;
 typedef pcl::PointXYZINormal PointType;
 typedef pcl::PointCloud<PointType> PointCloudXYZI;
 typedef vector<PointType, Eigen::aligned_allocator<PointType>>  PointVector;
@@ -65,20 +63,6 @@ inline const M3F Eye3f(M3F::Identity());
 inline const V3D Zero3d(0, 0, 0);
 inline const V3F Zero3f(0, 0, 0);
 
-// one lidar scan and its imu sequence
-struct MeasureGroup     // Lidar data and imu dates for the curent process
-{
-    MeasureGroup()
-    {
-        lidar_beg_time = 0.0;
-        this->lidar.reset(new PointCloudXYZI());
-    };
-    double lidar_beg_time; // lidar data begin time in the MeasureGroup
-    double lidar_end_time; // lidar data end time in the MeasureGroup
-    PointCloudXYZI::Ptr lidar;
-    deque<sensor_msgs::msg::Imu::ConstSharedPtr> imu;
-};
-
 template<typename T>
 T rad2deg(T radians)
 {
@@ -89,40 +73,6 @@ template<typename T>
 T deg2rad(T degrees)
 {
   return degrees * PI_M / 180.0;
-}
-
-// [s] stamp to seconds with ROS 1's ros::Time::toSec() arithmetic
-inline double StampToSec(const builtin_interfaces::msg::Time &stamp)
-{
-    return static_cast<double>(stamp.sec) + 1e-9 * static_cast<double>(stamp.nanosec);
-}
-
-// seconds to stamp with ROS 1's ros::Time::fromSec() arithmetic (floor, then round the rest)
-inline builtin_interfaces::msg::Time SecToStamp(const double t)
-{
-    const int64_t sec = static_cast<int64_t>(std::floor(t));
-    const uint32_t nsec = static_cast<uint32_t>(std::round((t - sec) * 1e9));
-    builtin_interfaces::msg::Time stamp;
-    stamp.sec = static_cast<int32_t>(sec + nsec / 1000000000u);
-    stamp.nanosec = nsec % 1000000000u;
-    return stamp;
-}
-
-template<typename T>
-auto set_pose6d(const double t, const Matrix<T, 3, 1> &a, const Matrix<T, 3, 1> &g, \
-                const Matrix<T, 3, 1> &v, const Matrix<T, 3, 1> &p, const Matrix<T, 3, 3> &R)
-{
-    Pose6D rot_kp;
-    rot_kp.offset_time = t;
-    for (int i = 0; i < 3; i++)
-    {
-        rot_kp.acc[i] = a(i);
-        rot_kp.gyr[i] = g(i);
-        rot_kp.vel[i] = v(i);
-        rot_kp.pos[i] = p(i);
-        for (int j = 0; j < 3; j++)  rot_kp.rot[i*3+j] = R(i,j);
-    }
-    return move(rot_kp);
 }
 
 /* comment
