@@ -2523,7 +2523,12 @@ int main(int argc, char **argv)
             // propagate with the imu data and lidar data to undistort the cloud; interval sampling or feature extraction already done
             // feats_undistort is the undistorted cloud, lidar frame
             const bool was_initialized = imu_processor->initialized();
-            imu_processor->Process(Measures, kf, *feats_undistort);
+            if (!imu_processor->Process(Measures, kf, *feats_undistort))
+            {
+                RCLCPP_WARN(kLogger, "LiDAR scan %.6f: no new IMU samples, scan skipped",
+                            Measures.lidar_beg_time);
+                continue;
+            }
             if (!was_initialized && imu_processor->initialized())
             {
                 RCLCPP_INFO(kLogger, "IMU Initial Done");

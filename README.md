@@ -181,7 +181,7 @@ versions together.
 | 11 | phase 3 regression comparator `tools/compare_runs_ros2.py` against the frozen baseline (`0221db1`, runs `N_1`–`N_5`) | done (P0.5 3.0, accepted 2026-12-21: 33 + 47 validation checks) |
 | 12 | build structure: headers safe in several translation units, ikd-Tree and IKFoM in `third_party/` (SYSTEM includes), ROS-free static library `fast_lio_sam_core` with the IKFoM process model (`include/fast_lio_sam/core/`, `src/core/`) | done (P0.5 3.1: 5 of 5 replays IDENTICAL to `N_1`) |
 | 13 | LiDAR preprocessing in the ROS-free core (P0.5 3.2) | done: feature extraction removed (D18), empty-scan guard (D19), core `LidarPreprocessor` and ROS conversion with unit tests, `preprocess.cpp/.h` removed (D20, D21); 3 of 3 replays IDENTICAL to `N_1` |
-| 14 | IMU processing in the ROS-free core (P0.5 3.3) | in progress: filter state and SO(3) functions moved to `core/estimation/` (from `use-ikfom.hpp`, `so3_math.h`; unused `StatesGroup`, `RotMtoEuler`, `skew_sym_mat` dropped); core `ImuProcessor` with known-motion unit tests, used by the node (`IMU_Processing.hpp` removed, D22): replay IDENTICAL to `N_1`; next: scans without new IMU samples |
+| 14 | IMU processing in the ROS-free core (P0.5 3.3) | done: filter state and SO(3) functions moved to `core/estimation/` (from `use-ikfom.hpp`, `so3_math.h`; unused `StatesGroup`, `RotMtoEuler`, `skew_sym_mat` dropped); core `ImuProcessor` with known-motion unit tests, used by the node (`IMU_Processing.hpp` removed, D22); scans without new IMU samples skipped (D23); 3 of 3 replays IDENTICAL to `N_1` |
 
 **Differences from `ros1-ref` so far:**
 
@@ -210,6 +210,7 @@ versions together.
 | D20 | **new preprocessor, same output for valid scans:** `core::LidarPreprocessor` with the ROS conversion `ros::PreprocessScan` replaces upstream's `Preprocess`. Non-finite points are ignored before any use of their coordinates; rings ≥ `scan_line` are dropped when times come from the azimuth; a message with no points, or with every point filtered out, gives one warning with the scan time and that scan is skipped; the cloud's `width × height` equals its number of points | upstream read past the end of an empty cloud (crash) and indexed its ring arrays unchecked. Valid scans: bit-identical points on 2,800 synthetic clouds, replays IDENTICAL to `N_1` |
 | D21 | **refused at startup (exit 1):** `lidar_type` other than 2, 3, 4; `point_filter_num`, `scan_line` or `scan_rate` below 1; `blind` negative or not finite | upstream printed an error per scan or computed with the invalid value |
 | D22 | **interface removed:** `msg/Pose6D.msg`. The core `ImuProcessor` replaces `ImuProcess` and keeps its predicted poses in a private struct; same output. IMU messages are converted to `ImuSample` in the callback. The upstream default process noise (`process_noise_cov`) is gone: the configured noise overwrote it before every prediction | the message was only an internal container; no package in the workspace uses it |
+| D23 | **bug fix:** a scan without IMU samples newer than the last prediction (none, or all at or before its end) is skipped with `LiDAR scan <time>: no new IMU samples, scan skipped`. No earlier cloud is matched again; the filter, the last prediction time and the last IMU sample stay unchanged; the next scan continues from them, and its deskewing uses the real start time of the gap | upstream matched the previous scan again (no samples), or predicted without IMU input, i.e. in free fall (only old samples, after a clock reset for example) |
 
 Build settings are otherwise upstream's: its `CMAKE_BUILD_TYPE "Realese"` matches no build type, so
 the code is compiled with `-O3` and without `NDEBUG` whatever colcon passes, as in ROS 1.
@@ -288,6 +289,11 @@ intensities are not checked; validating them against real drivers is a future co
   - **Size:** 3.3 m error of that point in a synthetic test with known motion.
   - **Fix:** `return` instead of `break`. It changes the regression outputs, so it is a separate behaviour change,
     made before the snapshot LiDAR mode is added (P0.5 3.13).
+- **Missing IMU samples cannot be recovered** (D23). The prediction across the gap uses the average of the samples
+  before and after it, which is exact only if the angular rate and acceleration change linearly. Measured: a
+  130 ms gap on `smoke_loop_A` ends 13.8 mm from the nominal run; a synthetic 130 ms gap with strong motion gives
+  25 mm. After a clock reset, scans are skipped until the time passes the last prediction; the estimator does
+  not restart itself.
 - Log text kept from upstream, including the typo `ISMA2 Update` (fixed later, with the comparison
   scripts).
 

@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <deque>
+#include <vector>
 
 #include "fast_lio_sam/core/estimation/imu_processor.hpp"
 #include "fast_lio_sam/core/estimation/process_model.hpp"
@@ -135,6 +137,53 @@ TEST_F(ImuProcessorTest, KnownMotionWithExtrinsicIsPredictedAndDeskewed) {
             const Vector3d p(out.points[i].x, out.points[i].y, out.points[i].z);
             EXPECT_LT((p - expected).norm(), 2e-3) << "scan " << k << " point " << i;
         }
+    }
+}
+
+// Constant motion, so the averaged input across the gap is close to the truth
+TEST_F(ImuProcessorTest, GroupWithoutNewImuIsSkippedAndTheGapIsBridged) {
+    motion_.move_start = kStart + 2 * kScanPeriod - (kPhase + 0.5) * kImuPeriod;
+    motion_.acc = Vector3d(0.5, 2.0, -1.0);
+    motion_.gyro = Vector3d(0.3, -0.2, 0.8);
+    ImuProcessor processor(params_);
+    ScanCloud out;
+    for (int k = 0; k <= 2; k++) {
+        EXPECT_TRUE(processor.Process(Group(k, 50), filter_, out));
+    }
+    ASSERT_EQ(out.size(), 50u);
+
+    // Scan 3 without samples, with samples from before the end of scan 2 only, and with the last
+    // of these exactly at that end
+    const MeasureGroup previous = Group(2, 1);
+    std::vector<std::deque<ImuSample>> cases = {{}, previous.imu, previous.imu};
+    cases[2].back().time = previous.lidar_end_time;
+    const state_ikfom before = filter_.get_x();
+    const Filter::cov cov_before = filter_.get_P();
+    MeasureGroup gap = Group(3, 50);
+    for (std::size_t i = 0; i < cases.size(); i++) {
+        gap.imu = cases[i];
+        EXPECT_FALSE(processor.Process(gap, filter_, out)) << i;
+        EXPECT_TRUE(out.empty()) << i;      // not the previous scan
+        EXPECT_EQ(filter_.get_x().pos, before.pos) << i;
+        EXPECT_EQ(filter_.get_x().vel, before.vel) << i;
+        EXPECT_EQ(filter_.get_P(), cov_before) << i;
+    }
+
+    // The IMU returns 28 ms into scan 4: one interval of 130 ms instead of 5 ms
+    MeasureGroup group = Group(4, 50);
+    group.imu.erase(group.imu.begin(), group.imu.begin() + 5);
+    EXPECT_TRUE(processor.Process(group, filter_, out));
+    const double end = group.lidar_end_time;
+    const state_ikfom state = filter_.get_x();
+    const Matrix3d rot_error = motion_.Rot(end).transpose() * state.rot.toRotationMatrix();
+    EXPECT_LT((state.pos - motion_.Pos(end)).norm(), 0.03);                     // [m]
+    EXPECT_LT((state.vel - motion_.acc * motion_.Moving(end)).norm(), 0.1);     // [m/s]
+    EXPECT_LT(Log(rot_error).norm(), 1e-3);                                     // [rad]
+    ASSERT_EQ(out.size(), 50u);
+    const Vector3d expected = ToLidar(landmark_, end);
+    for (std::size_t i = 0; i < out.size(); i++) {
+        const Vector3d p(out.points[i].x, out.points[i].y, out.points[i].z);
+        EXPECT_LT((p - expected).norm(), 0.04) << "point " << i;
     }
 }
 

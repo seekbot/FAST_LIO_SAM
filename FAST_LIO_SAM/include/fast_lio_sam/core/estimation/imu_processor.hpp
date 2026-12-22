@@ -31,15 +31,18 @@ class ImuProcessor {
 public:
     explicit ImuProcessor(const ImuProcessorParams &params);
 
-    // out: the deskewed scan in the LiDAR frame at the scan end; unchanged while initializing
-    void Process(const MeasureGroup &group, Filter &filter, ScanCloud &out);
+    // out: the deskewed scan in the LiDAR frame at the scan end; empty while initializing.
+    // Returns false if the group has no IMU sample newer than the last prediction: out is empty and
+    // the filter unchanged. The next prediction starts where the last one ended, with one averaged
+    // input across the gap.
+    bool Process(const MeasureGroup &group, Filter &filter, ScanCloud &out);
 
     bool initialized() const { return num_init_samples_ >= kMinInitSamples; }
 
 private:
     // Predicted motion at one instant of the scan, world frame except gyro
     struct ImuPose {
-        double offset_time;     // [s] since the scan start
+        double offset_time;     // [s] since the scan start, negative before it
         Eigen::Vector3d acc;    // [m/s^2] over the interval ending here
         Eigen::Vector3d gyro;   // [rad/s] over the interval ending here, IMU frame
         Eigen::Vector3d vel;    // [m/s]
@@ -58,6 +61,7 @@ private:
     Eigen::Vector3d mean_gyro_ = Eigen::Vector3d::Zero();   // [rad/s] at standstill
     ImuSample last_imu_;                    // last sample of the prev group
     std::optional<double> last_scan_end_;   // [s] empty until the first pred.
+    bool after_gap_{false};                 // the prev group was skipped
     std::vector<ImuPose> poses_;            // of the current scan, in time order
 };
 

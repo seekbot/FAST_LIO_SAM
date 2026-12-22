@@ -31,18 +31,23 @@ ImuProcessor::ImuProcessor(const ImuProcessorParams &params) : params_(params) {
     noise_.block<3, 3>(9, 9).diagonal().setConstant(params_.b_acc_cov);
 }
 
-void ImuProcessor::Process(const MeasureGroup &group, Filter &filter, ScanCloud &out) {
-    if (group.imu.empty()) {
-        return;
+bool ImuProcessor::Process(const MeasureGroup &group, Filter &filter, ScanCloud &out) {
+    out.clear();
+    // Samples are in time order: if the last one is not newer, none is
+    if (group.imu.empty() ||
+        (last_scan_end_ && group.imu.back().time <= *last_scan_end_)) {
+        after_gap_ = initialized();
+        return false;
     }
     if (!initialized()) {
         Initialize_(group, filter);
-        return;
+        return true;
     }
     Predict_(group, filter);
     out = *group.lidar;
     std::sort(out.points.begin(), out.points.end(), EarlierPoint);
     Deskew_(filter.get_x(), out);
+    return true;
 }
 
 // Gravity and gyroscope bias from the mean sample; the robot must stand still
@@ -75,8 +80,12 @@ void ImuProcessor::Initialize_(const MeasureGroup &group, Filter &filter) {
 // used for initialization.
 void ImuProcessor::Predict_(const MeasureGroup &group, Filter &filter) {
     state_ikfom state = filter.get_x();
+    // Without a gap the previous scan end counts as the scan start (upstream's convention)
+    const double state_time = last_scan_end_.value_or(last_imu_.time);
+    const double offset_time = after_gap_ ? state_time - group.lidar_beg_time : 0.0;
+    after_gap_ = false;
     poses_.clear();
-    poses_.push_back({0.0, Eigen::Vector3d::Zero(), Eigen::Vector3d::Zero(),
+    poses_.push_back({offset_time, Eigen::Vector3d::Zero(), Eigen::Vector3d::Zero(),
                       state.vel, state.pos, state.rot.toRotationMatrix()});
     input_ikfom input;
     ImuSample head = last_imu_;
