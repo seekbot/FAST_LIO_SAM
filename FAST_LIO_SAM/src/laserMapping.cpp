@@ -121,7 +121,7 @@
 
 bool pcd_save_en = false, time_sync_en = false, extrinsic_est_en = true, path_en = true;
 
-float DET_RANGE = 300.0f;
+float DET_RANGE = 0.0f;
 
 mutex mtx_buffer;
 condition_variable sig_buffer;
@@ -142,7 +142,6 @@ deque<double> time_buffer;               // lidar times
 deque<PointCloudXYZI::Ptr> lidar_buffer; // lidar (feature) data after feature extraction or interval sampling
 deque<fast_lio_sam::core::ImuSample> imu_buffer;
 
-PointCloudXYZI::Ptr featsFromMap(new PointCloudXYZI());
 PointCloudXYZI::Ptr feats_undistort(new PointCloudXYZI());
 
 pcl::VoxelGrid<PointType> downSizeFilterSurf; // used only by saveMapService
@@ -266,7 +265,6 @@ rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr pubOptimizedGlobalMa
 
 bool    recontructKdTree = false;
 int updateKdtreeCount = 0 ;        // update once every 100 times
-bool visulize_IkdtreeMap = false;            //  visual iktree submap
 
 // gnss
 double last_timestamp_gnss = -1.0 ;
@@ -1468,15 +1466,6 @@ void publish_frame_body(const rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::
     publish_count -= PUBFRAME_PERIOD;
 }
 
-void publish_map(const rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr &pubLaserCloudMap)
-{
-    sensor_msgs::msg::PointCloud2 laserCloudMap;
-    pcl::toROSMsg(*featsFromMap, laserCloudMap);
-    laserCloudMap.header.stamp = SecToStamp(lidar_end_time);
-    laserCloudMap.header.frame_id = "camera_init";
-    pubLaserCloudMap->publish(laserCloudMap);
-}
-
 template <typename T>
 void set_posestamp(T &out)
 {
@@ -1904,8 +1893,9 @@ int main(int argc, char **argv)
     GetParam<double>(node, "filter_size_corner", filter_size_corner_min, 0.5);
     GetParam<double>(node, "filter_size_surf", filter_size_surf_min, 0.5);
     GetParam<double>(node, "filter_size_map", filter_size_map_min, 0.5);
-    GetParam<double>(node, "cube_side_length", cube_len, 200);
-    GetParam<float>(node, "mapping.det_range", DET_RANGE, 300.f);
+    const fast_lio_sam::core::LocalMapParams map_defaults;
+    GetParam<double>(node, "cube_side_length", cube_len, map_defaults.cube_side);
+    GetParam<float>(node, "mapping.det_range", DET_RANGE, map_defaults.det_range);
     GetParam<double>(node, "mapping.fov_degree", fov_deg, 180);
     GetParam<double>(node, "mapping.gyr_cov", gyr_cov, 0.1);
     GetParam<double>(node, "mapping.acc_cov", acc_cov, 0.1);
@@ -1996,9 +1986,6 @@ int main(int argc, char **argv)
     GetParam<float>(node, "globalMapVisualizationPoseDensity", globalMapVisualizationPoseDensity, 10.0);
     GetParam<float>(node, "globalMapVisualizationLeafSize", globalMapVisualizationLeafSize, 1.0);
 
-    // visual ikdtree map
-    GetParam<bool>(node, "visulize_IkdtreeMap", visulize_IkdtreeMap, false);
-
     // reconstruct ikdtree 
     GetParam<bool>(node, "recontructKdTree", recontructKdTree, false);
 
@@ -2076,8 +2063,6 @@ int main(int argc, char **argv)
     auto sub_imu = node->create_subscription<sensor_msgs::msg::Imu>(imu_topic, 200000, imu_cbk);
     auto pubLaserCloudFull = node->create_publisher<sensor_msgs::msg::PointCloud2>("/cloud_registered", 100000);        // dense cloud in the world frame
     auto pubLaserCloudFull_body = node->create_publisher<sensor_msgs::msg::PointCloud2>("/cloud_registered_body", 100000);      // dense cloud in the body frame
-    auto pubLaserCloudEffect = node->create_publisher<sensor_msgs::msg::PointCloud2>("/cloud_effected", 100000);         //  no used
-    auto pubLaserCloudMap = node->create_publisher<sensor_msgs::msg::PointCloud2>("/Laser_map", 100000);                    //  no used
     auto pubOdomAftMapped = node->create_publisher<nav_msgs::msg::Odometry>("/Odometry", 100000);
     auto pubPath = node->create_publisher<nav_msgs::msg::Path>("/path", 1e00000);
 
@@ -2193,11 +2178,6 @@ int main(int argc, char **argv)
                      << ext_euler.transpose() << " " << state_point.offset_T_L_I.transpose() << " "
                      << state_point.vel.transpose() << " " << state_point.bg.transpose() << " "
                      << state_point.ba.transpose() << " " << state_point.grav << endl;
-            if (visulize_IkdtreeMap)
-            {
-                featsFromMap->points = lio_frontend->map().Points();
-                publish_map(pubLaserCloudMap);
-            }
 
             state_point = lio_frontend->filter().get_x();
 
@@ -2241,9 +2221,6 @@ int main(int argc, char **argv)
 
 
             // if(savePCD)  saveMap();
-
-            // publish_effect_world(pubLaserCloudEffect);
-            // publish_map(pubLaserCloudMap);
         }
 
         status = rclcpp::ok();

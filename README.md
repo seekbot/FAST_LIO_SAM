@@ -182,7 +182,7 @@ versions together.
 | 12 | build structure: headers safe in several translation units, ikd-Tree and IKFoM in `third_party/` (SYSTEM includes), ROS-free static library `fast_lio_sam_core` with the IKFoM process model (`include/fast_lio_sam/core/`, `src/core/`) | done (P0.5 3.1: 5 of 5 replays IDENTICAL to `N_1`) |
 | 13 | LiDAR preprocessing in the ROS-free core (P0.5 3.2) | done: feature extraction removed (D18), empty-scan guard (D19), core `LidarPreprocessor` and ROS conversion with unit tests, `preprocess.cpp/.h` removed (D20, D21); 3 of 3 replays IDENTICAL to `N_1` |
 | 14 | IMU processing in the ROS-free core (P0.5 3.3) | done: filter state and SO(3) functions moved to `core/estimation/` (from `use-ikfom.hpp`, `so3_math.h`; unused `StatesGroup`, `RotMtoEuler`, `skew_sym_mat` dropped); core `ImuProcessor` with known-motion unit tests, used by the node (`IMU_Processing.hpp` removed, D22); scans without new IMU samples skipped (D23); 3 of 3 replays IDENTICAL to `N_1` |
-| 15 | local map and LiDAR-inertial front end in the ROS-free core (P0.5 3.4) | in progress: timing log removed (D24); core `LocalMap`, point-to-plane functions and `LioFrontend` with unit tests, used by the node (D25–D28; replay IDENTICAL to `N_1`); next: unused map topics and the map fallback values |
+| 15 | local map and LiDAR-inertial front end in the ROS-free core (P0.5 3.4) | done: timing log removed (D24); core `LocalMap`, point-to-plane functions and `LioFrontend` with unit tests, used by the node (D25–D28); unused map topics removed, map fallback values changed (D29); 3 of 3 replays: all estimator outputs IDENTICAL to `N_1` |
 
 **Differences from `ros1-ref` so far:**
 
@@ -217,6 +217,7 @@ versions together.
 | D26 | **behaviour change:** `/save_map` no longer changes the mapping of later scans. The scan voxel filter belongs to `LioFrontend`; saving has its own | upstream shared one filter: a save left it at `mappingSurfLeafSize` (0.4 m) or the requested resolution instead of `filter_size_surf` (0.5 m). Measured with one save during `smoke_loop_A`: keyframes moved by up to 32 mm per axis (88 mm after optimisation) and one loop joined (37,5) instead of (37,4); with the change all outputs are IDENTICAL to `N_1` |
 | D27 | **bug fix:** after a loop closure the map is replaced by a new ikd-Tree (`LocalMap::Rebuild`) instead of `KD_TREE::reconstruct()`; same map | `reconstruct()` deletes the tree while its own thread may still be rebalancing it (use after free, reproduced in a unit test; not observed in the node) |
 | D28 | **bug fix:** the match buffers grow with the scan. Console only: `No Effective Points!` appears at most once per scan, `featsFromMapNum` prints one number | upstream wrote past fixed arrays above 100,000 points per scan, and past the end of cleared clouds |
+| D29 | **interface removed:** topics `/Laser_map` and `/cloud_effected`, parameter `visulize_IkdtreeMap`. **Defaults changed:** `cube_side_length` 1000 m and `mapping.det_range` 100 m (were 200 and 300), used only when no launch file or YAML sets them | no node in the workspace subscribes to them, and `/cloud_effected` was never published. With 200 / 300 the map box moves on every scan and deletes map points, even at rest; it is stable only for `cube_side_length` > 3.5 × `mapping.det_range` |
 
 Build settings are otherwise upstream's: its `CMAKE_BUILD_TYPE "Realese"` matches no build type, so
 the code is compiled with `-O3` and without `NDEBUG` whatever colcon passes, as in ROS 1.
@@ -431,9 +432,6 @@ historyKeyframeSearchRadius: 1.5             # meters, key frame that is within 
 historyKeyframeSearchTimeDiff: 30.0           # seconds, key frame that is n seconds older will be considered for loop closure
 historyKeyframeSearchNum: 20                  # number of hostory key frames will be fused into a submap for loop closure
 historyKeyframeFitnessScore: 0.3              # icp threshold, the smaller the better alignment
-
-# visual iktree_map  
-visulize_IkdtreeMap: true
 
 # visual iktree_map  
 recontructKdTree: true

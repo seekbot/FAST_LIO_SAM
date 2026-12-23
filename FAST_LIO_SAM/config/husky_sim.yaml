@@ -81,9 +81,6 @@
         globalMapVisualizationLeafSize: 1.0           # meters, global map visualization cloud density
 
         # visual iktree_map
-        visulize_IkdtreeMap: true
-
-        # visual iktree_map
         recontructKdTree: true
 
         # Export settings
