@@ -81,7 +81,7 @@ include/fast_lio_sam/core/        (.cpp mirrored in src/core/ where needed)
     local_map.hpp                 3.4     ikd-Tree and its map box
     keyframe_store.hpp            3.5     keyframes, cloud transform, submap
   optimization/
-    pose_graph.hpp                3.5     iSAM2 and the factors
+    pose_graph.hpp                3.5     iSAM2; odometry, loop and position factors
     loop_constraint.hpp           3.6     plain data, no PoseGraph or iSAM2 include
   loop_closure/
     loop_closer.hpp               3.6     keyframe search, ICP, own worker
@@ -183,7 +183,7 @@ versions together.
 | 13 | LiDAR preprocessing in the ROS-free core (P0.5 3.2) | done: feature extraction removed (D18), empty-scan guard (D19), core `LidarPreprocessor` and ROS conversion with unit tests, `preprocess.cpp/.h` removed (D20, D21); 3 of 3 replays IDENTICAL to `N_1` |
 | 14 | IMU processing in the ROS-free core (P0.5 3.3) | done: filter state and SO(3) functions moved to `core/estimation/` (from `use-ikfom.hpp`, `so3_math.h`; unused `StatesGroup`, `RotMtoEuler`, `skew_sym_mat` dropped); core `ImuProcessor` with known-motion unit tests, used by the node (`IMU_Processing.hpp` removed, D22); scans without new IMU samples skipped (D23); 3 of 3 replays IDENTICAL to `N_1` |
 | 15 | local map and LiDAR-inertial front end in the ROS-free core (P0.5 3.4) | done: timing log removed (D24); core `LocalMap`, point-to-plane functions and `LioFrontend` with unit tests, used by the node (D25–D28); unused map topics removed, map fallback values changed (D29); 3 of 3 replays: all estimator outputs IDENTICAL to `N_1` |
-| 16 | keyframes and pose graph in the ROS-free core (P0.5 3.5) | in progress: core `KeyframeStore` (consistent snapshots, immutable clouds) with cloud transform and submap building, unit tests, not yet used by the node; next `PoseGraph`. GNSS stays optional |
+| 16 | keyframes and pose graph in the ROS-free core (P0.5 3.5) | in progress: core `KeyframeStore` (consistent snapshots, immutable clouds) with cloud transform and submap building; core `PoseGraph` (iSAM2, same factors, weights and updates as before). It refuses loops and positions with non-finite values or variances that are not above 0; an ICP fitness of 0 would otherwise make a loop a hard constraint. Both with unit tests, not yet used by the node, which is next. GNSS stays optional |
 
 **Differences from `ros1-ref` so far:**
 
