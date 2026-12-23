@@ -12,7 +12,10 @@ Run directories are written by tools/replay_ros2.sh. Compared:
             (floats bitwise; the serialiser's alignment padding is not deterministic)
   marker    the last loop marker received before the save (asynchronous stream), deserialised,
             and its loop edges as keyframe index pairs from the last path_update before the save
-  log       launch.log loop lines (detection, fitness, graph update) without prefix and time
+  log       launch.log loop lines without prefix and time. Before the save, detection lines
+            (loop thread) and graph updates (estimator) each in order; their relative order
+            depends on timing and is printed as INFO only. From the save on, all lines in one
+            order, because the save detects and updates in one thread
 """
 import re
 import struct
@@ -35,7 +38,9 @@ PATH_TOPIC = '/fast_lio_sam/path_update'          # keyframe poses after the isa
 MARKER_TOPIC = '/fast_lio_sam/mapping/loop_closure_constraints'
 EDGE_NS = 'loop_edges'                            # marker namespace holding edge pairs
 SAVE_STAGE = 'loops_quiet'                        # stage.txt line written just before the save
-LOOP_LINE = re.compile(r'Find loop|loopNoiseQueue|ISMA2 Update|ISAM2 Update')
+DETECTION_LINE = re.compile(r'Find loop|loopNoiseQueue')
+UPDATE_LINE = re.compile(r'ISMA2 Update|ISAM2 Update')
+LOG_TIME = re.compile(r'\[(\d+)\.(\d{9})\]')
 LOG_PREFIX = re.compile(r'^\[[^\]]+\] (\[[A-Z]+\] \[\d+\.\d+\] \[[^\]]+\]: )?')
 ANSI = re.compile(r'\x1b\[[0-9;]*m')              # terminal colour codes
 
@@ -98,6 +103,27 @@ def loop_edges(marker, path):
     return list(zip(ends[0::2], ends[1::2]))
 
 
+def loop_log(text, save_ns):
+    """Loop lines of launch.log: all as written, and split by thread and at the save."""
+    log = {'written': [], 'detections': [], 'updates': [], 'save': []}
+    detected_in_save = False
+    for line in text.splitlines():
+        detection = DETECTION_LINE.search(line) is not None
+        if not detection and not UPDATE_LINE.search(line):
+            continue
+        time = LOG_TIME.search(line)
+        if time:
+            in_save = int(time[1]) * 10**9 + int(time[2]) >= save_ns
+        else:   # loopNoiseQueue has no time and belongs to the detection before it
+            in_save = detected_in_save
+        if detection:
+            detected_in_save = in_save
+        entry = LOG_PREFIX.sub('', line)
+        log['written'].append(entry)
+        log['save' if in_save else 'detections' if detection else 'updates'].append(entry)
+    return log
+
+
 def load_run(run):
     """Everything the comparison needs from one run directory; RunError if unreadable."""
     run = Path(run)
@@ -122,9 +148,9 @@ def load_run(run):
     if marker is None or path is None:
         raise RunError(f'{run}: no loop marker or path_update received before the save')
     text = ANSI.sub('', (run / 'launch.log').read_text(errors='replace'))
-    log = [LOG_PREFIX.sub('', line) for line in text.splitlines() if LOOP_LINE.search(line)]
     return {'files': files, 'messages': messages, 'marker': canonical(marker),
-            'edges': loop_edges(marker, path), 'marker_count': markers, 'log': log}
+            'edges': loop_edges(marker, path), 'marker_count': markers,
+            'log': loop_log(text, save_ns)}
 
 
 def first_mismatch(a, b):
@@ -150,9 +176,13 @@ def compare(ref, run):
     rows.append(('decisive marker', run['marker'] == ref['marker'], 'fields differ'))
     edges_ok = run['edges'] == ref['edges'] and all(None not in e for e in run['edges'])
     rows.append(('loop edges', edges_ok, f"{run['edges']} vs {ref['edges']}"))
-    i = first_mismatch(ref['log'], run['log'])
-    rows.append(('loop log lines', i is None,
-                 f"{len(run['log'])} vs {len(ref['log'])} lines, first difference at {i}"))
+    parts = []
+    for part in ('detections', 'updates', 'save'):
+        a, b = ref['log'][part], run['log'][part]
+        i = first_mismatch(a, b)
+        if i is not None:
+            parts.append(f'{part}: {len(b)} vs {len(a)} lines, first difference at {i}')
+    rows.append(('loop log lines', not parts, '; '.join(parts)))
     return rows
 
 
@@ -169,6 +199,9 @@ def main(ref_dir, run_dirs):
             run = load_run(run_dir)
             rows = compare(ref, run)
             print(f"INFO {name} marker messages {run['marker_count']} vs {ref['marker_count']}")
+            i = first_mismatch(ref['log']['written'], run['log']['written'])
+            print(f'INFO {name} loop log lines as written: '
+                  + ('same order' if i is None else f'first difference at {i}'))
         except (RunError, OSError) as e:
             rows = [('run readable', False, str(e))]
         for item, same, detail in rows:
