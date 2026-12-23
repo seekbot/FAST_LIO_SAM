@@ -119,16 +119,9 @@
 
 #define INIT_TIME (0.1)
 #define LASER_POINT_COV (0.001)
-#define MAXN (720000)
 #define PUBFRAME_PERIOD (20)
 
-/*** Time Log Variables ***/
-double kdtree_incremental_time = 0.0, kdtree_search_time = 0.0, kdtree_delete_time = 0.0;
-double T1[MAXN], s_plot[MAXN], s_plot2[MAXN], s_plot3[MAXN], s_plot4[MAXN], s_plot5[MAXN], s_plot6[MAXN], s_plot7[MAXN], s_plot8[MAXN], s_plot9[MAXN], s_plot10[MAXN], s_plot11[MAXN];
-double match_time = 0, solve_time = 0, solve_const_H_time = 0;
-int kdtree_size_st = 0, kdtree_size_end = 0, add_point_size = 0, kdtree_delete_counter = 0;
-bool runtime_pos_log = false, pcd_save_en = false, time_sync_en = false, extrinsic_est_en = true, path_en = true;
-/**************************/
+bool pcd_save_en = false, time_sync_en = false, extrinsic_est_en = true, path_en = true;
 
 float res_last[100000] = {0.0}; // residuals, sum of squared point-to-plane distances
 float DET_RANGE = 300.0f;
@@ -137,7 +130,6 @@ const float MOV_THRESHOLD = 1.5f;
 mutex mtx_buffer;
 condition_variable sig_buffer;
 
-string root_dir = ROOT_DIR;
 string map_file_path, lid_topic, imu_topic;
 
 double res_mean_last = 0.05, total_residual = 0.0;
@@ -145,7 +137,7 @@ double last_timestamp_lidar = 0, last_timestamp_imu = -1.0;
 double gyr_cov = 0.1, acc_cov = 0.1, b_gyr_cov = 0.0001, b_acc_cov = 0.0001;
 double filter_size_corner_min = 0, filter_size_surf_min = 0, filter_size_map_min = 0, fov_deg = 0;
 double cube_len = 0, HALF_FOV_COS = 0, FOV_DEG = 0, total_distance = 0, lidar_end_time = 0, first_lidar_time = 0.0;
-int effct_feat_num = 0, time_log_counter = 0, scan_count = 0, publish_count = 0;
+int effct_feat_num = 0, publish_count = 0;
 int iterCount = 0, feats_down_size = 0, NUM_MAX_ITERATIONS = 0, laserCloudValidNum = 0, pcd_save_interval = -1, pcd_index = 0;
 bool point_selected_surf[100000] = {0}; // whether the point is a plane feature
 bool lidar_pushed, flg_first_scan = true, flg_exit = false, flg_EKF_inited;
@@ -939,8 +931,8 @@ void recontructIKdTree(){
         updateKdtreeCount = 0;
         RCLCPP_INFO(kLogger, "Reconstructed  ikdtree ");
         int featsFromMapNum = ikdtree.validnum();
-        kdtree_size_st = ikdtree.size();
-        std::cout << "featsFromMapNum  =  "   << featsFromMapNum   <<  "\t" << " kdtree_size_st   =  "  <<  kdtree_size_st  << std::endl;
+        std::cout << "featsFromMapNum = " << featsFromMapNum << "\t"
+                  << "kdtree_size_st = " << ikdtree.size() << std::endl;
     }
         updateKdtreeCount ++ ; 
 }
@@ -1171,22 +1163,6 @@ void SigHandle(int sig)
     sig_buffer.notify_all();
 }
 
-inline void dump_lio_state_to_log(FILE *fp)
-{
-    V3D rot_ang(Log(state_point.rot.toRotationMatrix()));
-    fprintf(fp, "%lf ", Measures.lidar_beg_time - first_lidar_time);
-    fprintf(fp, "%lf %lf %lf ", rot_ang(0), rot_ang(1), rot_ang(2));                            // Angle
-    fprintf(fp, "%lf %lf %lf ", state_point.pos(0), state_point.pos(1), state_point.pos(2));    // Pos
-    fprintf(fp, "%lf %lf %lf ", 0.0, 0.0, 0.0);                                                 // omega
-    fprintf(fp, "%lf %lf %lf ", state_point.vel(0), state_point.vel(1), state_point.vel(2));    // Vel
-    fprintf(fp, "%lf %lf %lf ", 0.0, 0.0, 0.0);                                                 // Acc
-    fprintf(fp, "%lf %lf %lf ", state_point.bg(0), state_point.bg(1), state_point.bg(2));       // Bias_g
-    fprintf(fp, "%lf %lf %lf ", state_point.ba(0), state_point.ba(1), state_point.ba(2));       // Bias_a
-    fprintf(fp, "%lf %lf %lf ", state_point.grav[0], state_point.grav[1], state_point.grav[2]); // Bias_a
-    fprintf(fp, "\r\n");
-    fflush(fp);
-}
-
 void pointBodyToWorld_ikfom(PointType const *const pi, PointType *const po, state_ikfom &s)
 {
     V3D p_body(pi->x, pi->y, pi->z);
@@ -1269,8 +1245,6 @@ bool Localmap_Initialized = false;
 void lasermap_fov_segment()
 {
     cub_needrm.clear(); // clear the regions to remove
-    kdtree_delete_counter = 0;
-    kdtree_delete_time = 0.0;
     pointBodyToWorld(XAxisPoint_body, XAxisPoint_world); // X-axis split point in the world frame
     V3D pos_LiD = pos_lid;                               // lidar position in the global frame
 
@@ -1327,17 +1301,13 @@ void lasermap_fov_segment()
     LocalMap_Points = New_LocalMap_Points;
 
     points_cache_collect();
-    double delete_begin = omp_get_wtime();
     if (cub_needrm.size() > 0)
-        kdtree_delete_counter = ikdtree.Delete_Point_Boxes(cub_needrm);
-    kdtree_delete_time = omp_get_wtime() - delete_begin;
+        ikdtree.Delete_Point_Boxes(cub_needrm);
 }
 
 void standard_pcl_cbk(const sensor_msgs::msg::PointCloud2::ConstSharedPtr &msg)
 {
     mtx_buffer.lock();
-    scan_count++;
-    double preprocess_start_time = omp_get_wtime();
     if (StampToSec(msg->header.stamp) < last_timestamp_lidar)
     {
         RCLCPP_ERROR(kLogger, "lidar loop back, clear buffer");
@@ -1360,7 +1330,6 @@ void standard_pcl_cbk(const sensor_msgs::msg::PointCloud2::ConstSharedPtr &msg)
     lidar_buffer.push_back(ptr);
     time_buffer.push_back(StampToSec(msg->header.stamp));
     last_timestamp_lidar = StampToSec(msg->header.stamp);
-    s_plot11[scan_count] = omp_get_wtime() - preprocess_start_time;
     mtx_buffer.unlock();
     sig_buffer.notify_all();
 }
@@ -1598,11 +1567,8 @@ void map_incremental()
         }
     }
 
-    double st_time = omp_get_wtime();
-    add_point_size = ikdtree.Add_Points(PointToAdd, true); // added with downsampling
-    ikdtree.Add_Points(PointNoNeedDownsample, false);      // added without downsampling
-    add_point_size = PointToAdd.size() + PointNoNeedDownsample.size();
-    kdtree_incremental_time = omp_get_wtime() - st_time;
+    ikdtree.Add_Points(PointToAdd, true);               // added with downsampling
+    ikdtree.Add_Points(PointNoNeedDownsample, false);   // added without downsampling
 }
 
 PointCloudXYZI::Ptr pcl_wait_pub(new PointCloudXYZI(500000, 1));
@@ -2077,7 +2043,6 @@ void publishGlobalMap()
 // build the H matrix
 void h_share_model(state_ikfom &s, esekfom::dyn_share_datastruct<double> &ekfom_data)
 {
-    double match_start = omp_get_wtime();
     laserCloudOri->clear();
     corr_normvect->clear();
     total_residual = 0.0;
@@ -2160,8 +2125,6 @@ void h_share_model(state_ikfom &s, esekfom::dyn_share_datastruct<double> &ekfom_
     }
 
     res_mean_last = total_residual / effct_feat_num; // mean residual (distance)
-    match_time += omp_get_wtime() - match_start;
-    double solve_start_ = omp_get_wtime();
 
     /*** Computation of Measuremnt Jacobian matrix H and measurents vector ***/
     ekfom_data.h_x = MatrixXd::Zero(effct_feat_num, 12); // H dimensions
@@ -2200,7 +2163,6 @@ void h_share_model(state_ikfom &s, esekfom::dyn_share_datastruct<double> &ekfom_
         /*** Measuremnt: distance to the closest surface/corner ***/
         ekfom_data.h(i) = -norm_p.intensity;
     }
-    solve_time += omp_get_wtime() - solve_start_;
 }
 
 // declares a ROS 2 parameter and reads it into value, as nh.param() did
@@ -2277,7 +2239,8 @@ int main(int argc, char **argv)
     GetParam<int>(node, "point_filter_num", preprocess_params.point_filter_num, 2);
     bool feature_extract_enable = false;
     GetParam<bool>(node, "feature_extract_enable", feature_extract_enable, false);
-    GetParam<bool>(node, "runtime_pos_log_enable", runtime_pos_log, 0);
+    bool runtime_pos_log_enable = false;
+    GetParam<bool>(node, "runtime_pos_log_enable", runtime_pos_log_enable, false);
     GetParam<bool>(node, "mapping.extrinsic_est_en", extrinsic_est_en, true);
     GetParam<bool>(node, "pcd_save.pcd_save_en", pcd_save_en, false);
     GetParam<int>(node, "pcd_save.interval", pcd_save_interval, -1);
@@ -2287,6 +2250,12 @@ int main(int argc, char **argv)
     if (feature_extract_enable)
     {
         RCLCPP_FATAL(kLogger, "feature_extract_enable: true is not supported, feature extraction was removed");
+        rclcpp::shutdown();
+        return 1;
+    }
+    if (runtime_pos_log_enable)
+    {
+        RCLCPP_FATAL(kLogger, "runtime_pos_log_enable: true is not supported, the timing log was removed");
         rclcpp::shutdown();
         return 1;
     }
@@ -2372,11 +2341,6 @@ int main(int argc, char **argv)
     path.header.stamp = node->now();
     path.header.frame_id = "camera_init";
 
-    /*** variables definition ***/
-    int effect_feat_num = 0, frame_num = 0;
-    double deltaT, deltaR, aver_time_consu = 0, aver_time_icp = 0, aver_time_match = 0, aver_time_incre = 0, aver_time_solve = 0, aver_time_const_H_time = 0;
-    bool flg_EKF_converged, EKF_stop_flg = 0;
-
     FOV_DEG = (fov_deg + 10.0) > 179.9 ? 179.9 : (fov_deg + 10.0);
     HALF_FOV_COS = cos((FOV_DEG)*0.5 * PI_M / 180.0);
 
@@ -2424,15 +2388,12 @@ int main(int argc, char **argv)
                       h_share_model, NUM_MAX_ITERATIONS, epsi);
 
     /*** debug record ***/
-    FILE *fp;
-    string pos_log_dir = root_dir + "/Log/pos_log.txt";
-    fp = fopen(pos_log_dir.c_str(), "w");
-
-    ofstream fout_pre, fout_out, fout_dbg;
-    fout_pre.open(DEBUG_FILE_DIR("mat_pre.txt"), ios::out);
-    fout_out.open(DEBUG_FILE_DIR("mat_out.txt"), ios::out);
-    fout_dbg.open(DEBUG_FILE_DIR("dbg.txt"), ios::out);
-    if (fout_pre && fout_out)
+    ofstream fout_pre(DEBUG_FILE_DIR("mat_pre.txt"), ios::out);
+    for (const char *name : {"mat_out.txt", "dbg.txt", "pos_log.txt"})
+    {
+        ofstream(DEBUG_FILE_DIR(name), ios::out);  // empty files, kept until the param cleanup
+    }
+    if (fout_pre)
         cout << "~~~~" << ROOT_DIR << " file opened" << endl;
     else
         cout << "~~~~" << ROOT_DIR << " doesn't exist" << endl;
@@ -2511,15 +2472,6 @@ int main(int argc, char **argv)
                 continue;
             }
 
-            double t0, t1, t2, t3, t4, t5, match_start, solve_start, svd_time;
-
-            match_time = 0;
-            kdtree_search_time = 0.0;
-            solve_time = 0;
-            solve_const_H_time = 0;
-            svd_time = 0;
-            t0 = omp_get_wtime();
-
             // propagate with the imu data and lidar data to undistort the cloud; interval sampling or feature extraction already done
             // feats_undistort is the undistorted cloud, lidar frame
             const bool was_initialized = imu_processor->initialized();
@@ -2552,7 +2504,6 @@ int main(int argc, char **argv)
             /*** downsample the feature points in a scan ***/
             downSizeFilterSurf.setInputCloud(feats_undistort);
             downSizeFilterSurf.filter(*feats_down_body);
-            t1 = omp_get_wtime();
             feats_down_size = feats_down_body->points.size(); // number of points in the current frame after downsampling
 
             /*** initialize the map kdtree ***/
@@ -2572,7 +2523,6 @@ int main(int argc, char **argv)
                 continue;
             }
             int featsFromMapNum = ikdtree.validnum();
-            kdtree_size_st = ikdtree.size();
 
             // cout<<"[ mapping ]: In num: "<<feats_undistort->points.size()<<" downsamp "<<feats_down_size<<" Map num: "<<featsFromMapNum<<"effect num:"<<effct_feat_num<<endl;
 
@@ -2605,10 +2555,7 @@ int main(int argc, char **argv)
             int rematch_num = 0;
             bool nearest_search_en = true; //
 
-            t2 = omp_get_wtime();
-
             /*** iterated state estimation ***/
-            double t_update_start = omp_get_wtime();
             double solve_H_time = 0;
             kf.update_iterated_dyn_share_modified(LASER_POINT_COV, solve_H_time); // predict, update
             state_point = kf.get_x();
@@ -2618,8 +2565,6 @@ int main(int argc, char **argv)
             geoQuat.y = state_point.rot.coeffs()[1];
             geoQuat.z = state_point.rot.coeffs()[2];
             geoQuat.w = state_point.rot.coeffs()[3];
-
-            double t_update_end = omp_get_wtime();
 
             getCurPose(state_point); // update transformTobeMapped
             /*back end*/
@@ -2634,9 +2579,7 @@ int main(int argc, char **argv)
             /******* Publish odometry *******/
             publish_odometry(pubOdomAftMapped);
             /*** add the feature points to map kdtree ***/
-            t3 = omp_get_wtime();
             map_incremental();
-            t5 = omp_get_wtime();
             /******* Publish points *******/
             if (path_en){
                 publish_path(pubPath);
@@ -2659,36 +2602,6 @@ int main(int argc, char **argv)
 
             // publish_effect_world(pubLaserCloudEffect);
             // publish_map(pubLaserCloudMap);
-
-            /*** Debug variables ***/
-            if (runtime_pos_log)
-            {
-                frame_num++;
-                kdtree_size_end = ikdtree.size();
-                aver_time_consu = aver_time_consu * (frame_num - 1) / frame_num + (t5 - t0) / frame_num;
-                aver_time_icp = aver_time_icp * (frame_num - 1) / frame_num + (t_update_end - t_update_start) / frame_num;
-                aver_time_match = aver_time_match * (frame_num - 1) / frame_num + (match_time) / frame_num;
-                aver_time_incre = aver_time_incre * (frame_num - 1) / frame_num + (kdtree_incremental_time) / frame_num;
-                aver_time_solve = aver_time_solve * (frame_num - 1) / frame_num + (solve_time + solve_H_time) / frame_num;
-                aver_time_const_H_time = aver_time_const_H_time * (frame_num - 1) / frame_num + solve_time / frame_num;
-                T1[time_log_counter] = Measures.lidar_beg_time;
-                s_plot[time_log_counter] = t5 - t0;
-                s_plot2[time_log_counter] = feats_undistort->points.size();
-                s_plot3[time_log_counter] = kdtree_incremental_time;
-                s_plot4[time_log_counter] = kdtree_search_time;
-                s_plot5[time_log_counter] = kdtree_delete_counter;
-                s_plot6[time_log_counter] = kdtree_delete_time;
-                s_plot7[time_log_counter] = kdtree_size_st;
-                s_plot8[time_log_counter] = kdtree_size_end;
-                s_plot9[time_log_counter] = aver_time_consu;
-                s_plot10[time_log_counter] = add_point_size;
-                time_log_counter++;
-                printf("[ mapping ]: time: IMU + Map + Input Downsample: %0.6f ave match: %0.6f ave solve: %0.6f  ave ICP: %0.6f  map incre: %0.6f ave total: %0.6f icp: %0.6f construct H: %0.6f \n", t1 - t0, aver_time_match, aver_time_solve, t3 - t1, t5 - t3, aver_time_consu, aver_time_icp, aver_time_const_H_time);
-                ext_euler = SO3ToEuler(state_point.offset_R_L_I);
-                fout_out << setw(20) << Measures.lidar_beg_time - first_lidar_time << " " << euler_cur.transpose() << " " << state_point.pos.transpose() << " " << ext_euler.transpose() << " " << state_point.offset_T_L_I.transpose() << " " << state_point.vel.transpose()
-                         << " " << state_point.bg.transpose() << " " << state_point.ba.transpose() << " " << state_point.grav << " " << feats_undistort->points.size() << endl;
-                dump_lio_state_to_log(fp);
-            }
         }
 
         status = rclcpp::ok();
@@ -2707,27 +2620,7 @@ int main(int argc, char **argv)
         pcd_writer.writeBinary(all_points_dir, *pcl_wait_save);
     }
 
-    fout_out.close();
     fout_pre.close();
-
-    if (runtime_pos_log)
-    {
-        vector<double> t, s_vec, s_vec2, s_vec3, s_vec4, s_vec5, s_vec6, s_vec7;
-        FILE *fp2;
-        string log_dir = root_dir + "/Log/fast_lio_time_log.csv";
-        fp2 = fopen(log_dir.c_str(), "w");
-        fprintf(fp2, "time_stamp, total time, scan point size, incremental time, search time, delete size, delete time, tree size st, tree size end, add point size, preprocess time\n");
-        for (int i = 0; i < time_log_counter; i++)
-        {
-            fprintf(fp2, "%0.8f,%0.8f,%d,%0.8f,%0.8f,%d,%0.8f,%d,%d,%d,%0.8f\n", T1[i], s_plot[i], int(s_plot2[i]), s_plot3[i], s_plot4[i], int(s_plot5[i]), s_plot6[i], int(s_plot7[i]), int(s_plot8[i]), int(s_plot10[i]), s_plot11[i]);
-            t.push_back(T1[i]);
-            s_vec.push_back(s_plot9[i]);
-            s_vec2.push_back(s_plot3[i] + s_plot6[i]);
-            s_vec3.push_back(s_plot4[i]);
-            s_vec5.push_back(s_plot[i]);
-        }
-        fclose(fp2);
-    }
 
     startFlag = false;
     loopthread.join(); // detach the thread
