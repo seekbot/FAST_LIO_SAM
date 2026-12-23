@@ -82,6 +82,7 @@ add_library(fast_lio_sam_core STATIC
   src/core/preprocessing/lidar_preprocessor.cpp
   src/core/estimation/imu_processor.cpp
   src/core/estimation/process_model.cpp
+  src/core/mapping/local_map.cpp
 )
 target_compile_options(fast_lio_sam_core PRIVATE -Wall -Wextra -Wpedantic)
 
@@ -90,6 +91,7 @@ set_source_files_properties(src/core/estimation/imu_processor.cpp
   PROPERTIES COMPILE_OPTIONS -Wno-maybe-uninitialized
 )
 set_target_properties(fast_lio_sam_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_link_libraries(fast_lio_sam_core ikd_Tree)
 
 # ROS message conversion
 add_library(fast_lio_sam_ros STATIC
@@ -140,6 +142,9 @@ if(BUILD_TESTING)
 
   ament_add_gtest(test_imu_processor test/test_imu_processor.cpp)
   target_link_libraries(test_imu_processor fast_lio_sam_core ${PCL_LIBRARIES})
+
+  ament_add_gtest(test_local_map test/test_local_map.cpp)
+  target_link_libraries(test_local_map fast_lio_sam_core ${PCL_LIBRARIES})
 
   ament_add_gtest(test_lidar_conversion test/test_lidar_conversion.cpp)
   target_link_libraries(test_lidar_conversion fast_lio_sam_ros ${PCL_LIBRARIES})
