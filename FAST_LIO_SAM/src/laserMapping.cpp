@@ -61,6 +61,7 @@
 #include "fast_lio_sam/core/estimation/imu_processor.hpp"
 #include "fast_lio_sam/core/estimation/lio_frontend.hpp"
 #include "fast_lio_sam/core/mapping/keyframe_store.hpp"
+#include "fast_lio_sam/core/optimization/pose_graph.hpp"
 #include "fast_lio_sam/ros/lidar_conversion.hpp"
 #include "fast_lio_sam/ros/message_conversion.hpp"
 
@@ -88,17 +89,6 @@
 // gstam
 #include <gtsam/geometry/Rot3.h>
 #include <gtsam/geometry/Pose3.h>
-#include <gtsam/slam/PriorFactor.h>
-#include <gtsam/slam/BetweenFactor.h>
-#include <gtsam/navigation/GPSFactor.h>
-#include <gtsam/navigation/ImuFactor.h>
-#include <gtsam/navigation/CombinedImuFactor.h>
-#include <gtsam/nonlinear/NonlinearFactorGraph.h>
-#include <gtsam/nonlinear/LevenbergMarquardtOptimizer.h>
-#include <gtsam/nonlinear/Marginals.h>
-#include <gtsam/nonlinear/Values.h>
-#include <gtsam/inference/Symbol.h>
-#include <gtsam/nonlinear/ISAM2.h>
 
 // gnss
 #ifdef FAST_LIO_SAM_GNSS
@@ -206,11 +196,11 @@ rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr pubRecentKeyFrame;
 rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr pubCloudRegisteredRaw;
 rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr pubLoopConstraintEdge;
 
-bool aLoopIsClosed = false;
+bool aLoopIsClosed = false;     // older poses changed; path and ikd-Tree not rebuilt yet
 map<int, int> loopIndexContainer; // from new to old
 vector<pair<int, int>> loopIndexQueue;
 vector<gtsam::Pose3> loopPoseQueue;
-vector<gtsam::noiseModel::Diagonal::shared_ptr> loopNoiseQueue;
+vector<float> loopVarianceQueue;    // [m^2] ICP fitness
 deque<std_msgs::msg::Float64MultiArray> loopInfoVec;
 double shared_lidar_end_time = 0.0;  // [s] latest synchronized scan end time, updated every scan (guarded by mtx)
 double copy_lidar_end_time = 0.0;    // [s] value taken together with loop_keyframes
@@ -242,13 +232,7 @@ float surroundingkeyframeAddingAngleThreshold; // angle threshold for a new keyf
 float surroundingKeyframeDensity;
 float surroundingKeyframeSearchRadius;
 
-// gtsam
-gtsam::NonlinearFactorGraph gtSAMgraph;
-gtsam::Values initialEstimate;
-gtsam::Values optimizedEstimate;
-gtsam::ISAM2 *isam;
-gtsam::Values isamCurrentEstimate;
-Eigen::MatrixXd poseCovariance;
+fast_lio_sam::core::PoseGraph pose_graph;   // main thread only
 
 rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr pubLaserCloudSurround;
 rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr pubOptimizedGlobalMap ;           // publishes the final optimised map
@@ -289,6 +273,8 @@ rclcpp::Service<fast_lio_sam::srv::SaveMap>::SharedPtr srvSaveMap;
 rclcpp::Service<fast_lio_sam::srv::SavePose>::SharedPtr srvSavePose;
 std::shared_ptr<tf2_ros::TransformBroadcaster> tf_broadcaster;
 const rclcpp::Logger kLogger = rclcpp::get_logger("laserMapping");
+rclcpp::Clock warn_clock(RCL_STEADY_TIME);      // for warnings that can repeat with every message
+constexpr int kWarnPeriodMs{5000};              // [ms]
 using fast_lio_sam::ros::SecToStamp;
 using fast_lio_sam::ros::StampToSec;
 bool savePCD;               // whether to save the map
@@ -507,65 +493,46 @@ void visualizeLoopClosure()
 }
 
 /**
- * Add the lidar odometry factor
+ * Add the current pose to the graph as the next keyframe, connected to the last one
  */
 void addOdomFactor()
 {
-    if (keyframes.empty())
-    {
-        // first frame: initialise with a prior factor
-        gtsam::noiseModel::Diagonal::shared_ptr priorNoise = gtsam::noiseModel::Diagonal::Variances((gtsam::Vector(6) <<1e-12, 1e-12, 1e-12, 1e-12, 1e-12, 1e-12).finished()); // rad*rad, meter*meter   // indoor 1e-12, 1e-12, 1e-12, 1e-12, 1e-12, 1e-12    //  1e-2, 1e-2, M_PI*M_PI, 1e8, 1e8, 1e8
-        gtSAMgraph.add(gtsam::PriorFactor<gtsam::Pose3>(0, trans2gtsamPose(transformTobeMapped), priorNoise));
-        // set the initial value of the variable node
-        initialEstimate.insert(0, trans2gtsamPose(transformTobeMapped));
-    }
-    else
-    {
-        // add the lidar odometry factor
-        gtsam::noiseModel::Diagonal::shared_ptr odometryNoise = gtsam::noiseModel::Diagonal::Variances((gtsam::Vector(6) << 1e-6, 1e-6, 1e-6, 1e-4, 1e-4, 1e-4).finished());
-        gtsam::Pose3 poseFrom = pclPointTogtsamPose3(keyframes.last()); /// pre
-        gtsam::Pose3 poseTo = trans2gtsamPose(transformTobeMapped);                   // cur
-        // arguments: previous frame id, current frame id, relative pose between them (as the measurement), noise covariance
-        gtSAMgraph.add(gtsam::BetweenFactor<gtsam::Pose3>(keyframes.size() - 1, keyframes.size(), poseFrom.between(poseTo), odometryNoise));
-        // set the initial value of the variable node
-        initialEstimate.insert(keyframes.size(), poseTo);
-    }
+    const gtsam::Pose3 current = trans2gtsamPose(transformTobeMapped);
+    const gtsam::Pose3 previous =
+        keyframes.empty() ? current : pclPointTogtsamPose3(keyframes.last());
+    pose_graph.AddKeyframe(previous, current);
 }
 
 /**
- * Add the loop factors
+ * Add the queued loop factors to the graph; returns true if at least one was accepted
  */
-void addLoopFactor()
+bool addLoopFactor()
 {
     // take all queued loops at once (the loop thread appends under mtx)
     vector<pair<int, int>> indexQueue;
     vector<gtsam::Pose3> poseQueue;
-    vector<gtsam::noiseModel::Diagonal::shared_ptr> noiseQueue;
+    vector<float> varianceQueue;
     {
         std::lock_guard<std::mutex> lock(mtx);
         indexQueue.swap(loopIndexQueue);
         poseQueue.swap(loopPoseQueue);
-        noiseQueue.swap(loopNoiseQueue);
+        varianceQueue.swap(loopVarianceQueue);
     }
-    if (indexQueue.empty())
+    bool accepted = false;
+    for (size_t i = 0; i < indexQueue.size(); ++i)
     {
-        return;
+        const int from = indexQueue[i].first;   // newer keyframe
+        const int to = indexQueue[i].second;    // older keyframe
+        if (pose_graph.AddLoop(from, to, poseQueue[i], varianceQueue[i]))
+        {
+            accepted = true;
+        }
+        else
+        {
+            RCLCPP_WARN(kLogger, "Loop %d-%d refused by the pose graph", from, to);
+        }
     }
-
-    // loop queue
-    for (int i = 0; i < (int)indexQueue.size(); ++i)
-    {
-        // indices of the two frames of the loop edge
-        int indexFrom = indexQueue[i].first;  // cur
-        int indexTo = indexQueue[i].second;   // pre
-        // relative pose of the loop edge
-        gtsam::Pose3 poseBetween = poseQueue[i];
-        gtsam::noiseModel::Diagonal::shared_ptr noiseBetween = noiseQueue[i];
-        gtSAMgraph.add(gtsam::BetweenFactor<gtsam::Pose3>(
-            indexFrom, indexTo, poseBetween, noiseBetween));
-    }
-
-    aLoopIsClosed = true;
+    return accepted;
 }
 
 /**
@@ -579,8 +546,9 @@ void addGPSFactor()
     const auto positions = fast_lio_sam::core::Positions(keyframes.Snapshot().poses);
     if (positions->empty() || pointDistance(positions->front(), positions->back()) < 5.0)
         return;
-    // pose covariance small: no need for GPS correction
-    if (poseCovariance(3,3) < poseCovThreshold && poseCovariance(4,4) < poseCovThreshold)
+    // pose covariance small: no need for GPS correction (last optimised keyframe, position part)
+    const fast_lio_sam::core::PoseCovariance &covariance = pose_graph.LatestCovariance();
+    if (covariance(3,3) < poseCovThreshold && covariance(4,4) < poseCovThreshold)
         return;
     static PointType lastGPSPoint;      // latest gps data
     while (!gnss_buffer.empty())
@@ -625,52 +593,28 @@ void addGPSFactor()
             curGPSPoint.z = gps_z;
             if (pointDistance(curGPSPoint, lastGPSPoint) < 5.0)
                 continue;
-            else
-                lastGPSPoint = curGPSPoint;
-            // add the GPS factor
-            gtsam::Vector Vector3(3);
-            Vector3 << max(noise_x, 1.0f), max(noise_y, 1.0f), max(noise_z, 1.0f);
-            gtsam::noiseModel::Diagonal::shared_ptr gps_noise = gtsam::noiseModel::Diagonal::Variances(Vector3);
-            gtsam::GPSFactor gps_factor(keyframes.size(), gtsam::Point3(gps_x, gps_y, gps_z), gps_noise);
-            gtSAMgraph.add(gps_factor);
-            aLoopIsClosed = true;
+            // variances are checked before the floor of 1 m^2, which would make a negative one valid
+            const Eigen::Vector3d variances(noise_x, noise_y, noise_z);     // [m^2]
+            if (!variances.allFinite() || variances.minCoeff() < 0.0 ||
+                !pose_graph.AddPosition(Eigen::Vector3d(gps_x, gps_y, gps_z), variances.cwiseMax(1.0)))
+            {
+                RCLCPP_WARN(kLogger, "GPS measurement refused: invalid position or variance");
+                continue;
+            }
+            lastGPSPoint = curGPSPoint;
             RCLCPP_INFO(kLogger, "GPS Factor Added");
             break;
         }
     }
 }
 
-/**
- * Run the isam2 updates on the queued factors, then read the estimate and the latest pose covariance
- */
-void optimizeGraph()
-{
-    isam->update(gtSAMgraph, initialEstimate);
-    isam->update();
-    if (aLoopIsClosed)  // loop factors present: run update a few more times
-    {
-        isam->update();
-        isam->update();
-        isam->update();
-        isam->update();
-        isam->update();
-    }
-    // clear the stored factor graph after update; the history is not lost, iSAM keeps it
-    gtSAMgraph.resize(0);
-    initialEstimate.clear();
-
-    // optimisation result and covariance of the latest pose
-    isamCurrentEstimate = isam->calculateBestEstimate();
-    poseCovariance = isam->marginalCovariance(isamCurrentEstimate.size() - 1);
-}
-
-// poses of all keyframes from the isam2 estimate
+// poses of all keyframes from the pose graph
 std::vector<PointTypePose> estimatedKeyPoses()
 {
-    std::vector<PointTypePose> key_poses(isamCurrentEstimate.size());
+    std::vector<PointTypePose> key_poses(pose_graph.size());
     for (size_t i = 0; i < key_poses.size(); ++i)
     {
-        const gtsam::Pose3 estimate = isamCurrentEstimate.at<gtsam::Pose3>(i);
+        const gtsam::Pose3 estimate = pose_graph.Pose(i);
         key_poses[i].x = estimate.translation().x();
         key_poses[i].y = estimate.translation().y();
         key_poses[i].z = estimate.translation().z();
@@ -703,14 +647,14 @@ void saveKeyFramesAndFactor()
     addGPSFactor();
     // loop factor (rs-loop-detect), detection based on Euclidean distance
     addLoopFactor();
-    // run the optimisation
-    optimizeGraph();
+    // run the optimisation; true if the poses of older keyframes changed
+    aLoopIsClosed = pose_graph.Optimize();
 
     PointTypePose thisPose6D;
     gtsam::Pose3 latestEstimate;
 
     // current frame pose result
-    latestEstimate = isamCurrentEstimate.at<gtsam::Pose3>(isamCurrentEstimate.size() - 1);
+    latestEstimate = pose_graph.LatestPose();
 
     thisPose6D.x = latestEstimate.translation().x();
     thisPose6D.y = latestEstimate.translation().y();
@@ -950,17 +894,26 @@ void performLoopClosure()
     gtsam::Pose3 poseFrom = gtsam::Pose3(gtsam::Rot3::RzRyRx(roll, pitch, yaw), gtsam::Point3(x, y, z));
     // pose of the loop match frame
     gtsam::Pose3 poseTo = pclPointTogtsamPose3(loop_keyframes.poses[loopKeyPre]);
-    gtsam::Vector Vector6(6);
-    float noiseScore = icp.getFitnessScore() ; //  loop_clousre  noise from icp
-    Vector6 << noiseScore, noiseScore, noiseScore, noiseScore, noiseScore, noiseScore;
-    gtsam::noiseModel::Diagonal::shared_ptr constraintNoise = gtsam::noiseModel::Diagonal::Variances(Vector6);
-    std::cout << "loopNoiseQueue   =   " << noiseScore << std::endl;
+    const gtsam::Pose3 relative = poseFrom.between(poseTo);
+    const float fitness = icp.getFitnessScore();    // [m^2] used as the variance of the loop
+
+    // refused like in PoseGraph::AddLoop, before the loop is recorded anywhere;
+    // a fitness of 0 would make it a hard constraint
+    if (!relative.matrix().allFinite() || !std::isfinite(fitness) ||
+        fitness <= 0.0f)
+    {
+        RCLCPP_WARN_THROTTLE(kLogger, warn_clock, kWarnPeriodMs,
+                             "Loop %d-%d refused: ICP fitness %g or relative pose invalid",
+                             loopKeyCur, loopKeyPre, fitness);
+        return;
+    }
+    std::cout << "loopNoiseQueue   =   " << fitness << std::endl;
 
     // data needed to add the loop factor
     mtx.lock();
     loopIndexQueue.push_back(make_pair(loopKeyCur, loopKeyPre));
-    loopPoseQueue.push_back(poseFrom.between(poseTo));
-    loopNoiseQueue.push_back(constraintNoise);
+    loopPoseQueue.push_back(relative);
+    loopVarianceQueue.push_back(fitness);
     mtx.unlock();
 
     loopIndexContainer[loopKeyCur] = loopKeyPre; // store the loop pair in a hash map
@@ -1102,9 +1055,18 @@ void imu_cbk(const sensor_msgs::msg::Imu::ConstSharedPtr &msg_in)
 #ifdef FAST_LIO_SAM_GNSS
 void gnss_cbk(const sensor_msgs::msg::NavSatFix::ConstSharedPtr& msg_in)
 {
-    //  ROS_INFO("GNSS DATA IN ");
-    double timestamp = StampToSec(msg_in->header.stamp);
+    // an invalid message is refused before it can set the origin, the buffer or the path
+    const bool has_altitude = std::isfinite(msg_in->altitude);
+    if (msg_in->status.status < sensor_msgs::msg::NavSatStatus::STATUS_FIX ||
+        !std::isfinite(msg_in->latitude) || std::abs(msg_in->latitude) > 90.0 ||
+        !std::isfinite(msg_in->longitude) || (useGpsElevation && !has_altitude))
+    {
+        RCLCPP_WARN_THROTTLE(kLogger, warn_clock, kWarnPeriodMs,
+                             "GNSS message refused: no fix or invalid coordinates");
+        return;
+    }
 
+    double timestamp = StampToSec(msg_in->header.stamp);
     mtx_buffer.lock();
 
     // no time correction
@@ -1125,12 +1087,14 @@ void gnss_cbk(const sensor_msgs::msg::NavSatFix::ConstSharedPtr& msg_in)
     gnss_data.pose_cov[2] = msg_in->position_covariance[8];
 
     mtx_buffer.unlock();
-   
+
+    // without an altitude: the one of the origin, 0 m if the origin had none
+    const double altitude = has_altitude ? msg_in->altitude : gnss_data.origin_altitude;
     if(!gnss_inited){           // initial position
-        gnss_data.InitOriginPosition(msg_in->latitude, msg_in->longitude, msg_in->altitude) ; 
+        gnss_data.InitOriginPosition(msg_in->latitude, msg_in->longitude, altitude) ;
         gnss_inited = true ;
     }else{                               // initialisation done
-        gnss_data.UpdateXYZ(msg_in->latitude, msg_in->longitude, msg_in->altitude) ;             // WGS84 -> ENU ??? debugging suggests it is actually NED (north east down)
+        gnss_data.UpdateXYZ(msg_in->latitude, msg_in->longitude, altitude) ;             // WGS84 -> ENU ??? debugging suggests it is actually NED (north east down)
 
         Eigen::Matrix4d gnss_pose = Eigen::Matrix4d::Identity();
         gnss_pose(0,3) = gnss_data.local_N ;                 // north
@@ -1468,16 +1432,13 @@ void flushPendingLoops()
     {
         performLoopClosure();   // last keyframe, if the loop thread has not evaluated it yet
     }
-    addLoopFactor();
-    if (!aLoopIsClosed)
+    if (!addLoopFactor())
     {
-        return; // nothing pending: estimator unchanged
+        return;     // no loop accepted: estimator unchanged
     }
-    const int last = isamCurrentEstimate.size() - 1;
-    const gtsam::Pose3 lastBefore = isamCurrentEstimate.at<gtsam::Pose3>(last); // T_lo
-    optimizeGraph();
-    const gtsam::Pose3 lastAfter = isamCurrentEstimate.at<gtsam::Pose3>(last);   // T_ln
-
+    const gtsam::Pose3 lastBefore = pose_graph.LatestPose();    // T_lo
+    aLoopIsClosed = pose_graph.Optimize();
+    const gtsam::Pose3 lastAfter = pose_graph.LatestPose();     // T_ln
     keyframes.Correct(estimatedKeyPoses());
 
     // filter pose kept relative to the last keyframe; T_c' = T_ln * T_lo^-1 * T_c
@@ -1812,12 +1773,6 @@ int main(int argc, char **argv)
     // downSizeFilterSurf.setLeafSize(mappingSurfLeafSize, mappingSurfLeafSize, mappingSurfLeafSize);
     downSizeFilterICP.setLeafSize(mappingSurfLeafSize, mappingSurfLeafSize, mappingSurfLeafSize);
     downSizeFilterSurroundingKeyPoses.setLeafSize(surroundingKeyframeDensity, surroundingKeyframeDensity, surroundingKeyframeDensity); // for surrounding key poses of scan-to-map optimization
-
-    // ISAM2 parameters
-    gtsam::ISAM2Params parameters;
-    parameters.relinearizeThreshold = 0.01;
-    parameters.relinearizeSkip = 1;
-    isam = new gtsam::ISAM2(parameters);
 
     path.header.stamp = node->now();
     path.header.frame_id = "camera_init";

@@ -183,7 +183,7 @@ versions together.
 | 13 | LiDAR preprocessing in the ROS-free core (P0.5 3.2) | done: feature extraction removed (D18), empty-scan guard (D19), core `LidarPreprocessor` and ROS conversion with unit tests, `preprocess.cpp/.h` removed (D20, D21); 3 of 3 replays IDENTICAL to `N_1` |
 | 14 | IMU processing in the ROS-free core (P0.5 3.3) | done: filter state and SO(3) functions moved to `core/estimation/` (from `use-ikfom.hpp`, `so3_math.h`; unused `StatesGroup`, `RotMtoEuler`, `skew_sym_mat` dropped); core `ImuProcessor` with known-motion unit tests, used by the node (`IMU_Processing.hpp` removed, D22); scans without new IMU samples skipped (D23); 3 of 3 replays IDENTICAL to `N_1` |
 | 15 | local map and LiDAR-inertial front end in the ROS-free core (P0.5 3.4) | done: timing log removed (D24); core `LocalMap`, point-to-plane functions and `LioFrontend` with unit tests, used by the node (D25–D28); unused map topics removed, map fallback values changed (D29); 3 of 3 replays: all estimator outputs IDENTICAL to `N_1` |
-| 16 | keyframes and pose graph in the ROS-free core (P0.5 3.5) | in progress: core `KeyframeStore` (consistent snapshots, immutable clouds) with cloud transform and submap building, used by the node; core `PoseGraph` (iSAM2, same factors, weights and updates as before). It refuses loops and positions with non-finite values or variances that are not above 0; an ICP fitness of 0 would otherwise make a loop a hard constraint; not yet used by the node, which is next. Both with unit tests. GNSS stays optional |
+| 16 | keyframes and pose graph in the ROS-free core (P0.5 3.5) | done: core `KeyframeStore` (consistent snapshots, immutable clouds) with cloud transform and submap building, core `PoseGraph` (iSAM2, same factors, weights and updates as before), both with unit tests and used by the node; invalid GNSS input and invalid loops refused (D30, D31); GNSS stays optional. 3 of 3 replays: all estimator outputs IDENTICAL to `N_1`. GNSS build: one synthetic drive with the code before and after gives the same factors and outputs |
 
 **Differences from `ros1-ref` so far:**
 
@@ -219,6 +219,8 @@ versions together.
 | D27 | **bug fix:** after a loop closure the map is replaced by a new ikd-Tree (`LocalMap::Rebuild`) instead of `KD_TREE::reconstruct()`; same map | `reconstruct()` deletes the tree while its own thread may still be rebalancing it (use after free, reproduced in a unit test; not observed in the node) |
 | D28 | **bug fix:** the match buffers grow with the scan. Console only: `No Effective Points!` appears at most once per scan, `featsFromMapNum` prints one number | upstream wrote past fixed arrays above 100,000 points per scan, and past the end of cleared clouds |
 | D29 | **interface removed:** topics `/Laser_map` and `/cloud_effected`, parameter `visulize_IkdtreeMap`. **Defaults changed:** `cube_side_length` 1000 m and `mapping.det_range` 100 m (were 200 and 300), used only when no launch file or YAML sets them | no node in the workspace subscribes to them, and `/cloud_effected` was never published. With 200 / 300 the map box moves on every scan and deletes map points, even at rest; it is stable only for `cube_side_length` > 3.5 × `mapping.det_range` |
+| D30 | **invalid input (GNSS build only):** a `NavSatFix` without a fix (status below 0, also the message default -2 "unknown"), with a non-finite latitude or longitude, a latitude beyond ±90°, or without an altitude while `useGpsElevation` is on is skipped before it can set the origin, the buffer or `/gnss_path`. When a measurement is used, its variances must be finite and at least 0, checked before the floor of 1 m². A refused measurement does not count for the 5 m rule and causes no extra optimisation; the next buffered one is tried | upstream checks nothing: NaN passes every threshold, an invalid first message makes the origin invalid for the whole run, and the floor turns a negative variance into a valid one |
+| D31 | **invalid input:** a loop whose ICP fitness is 0 or not finite, or whose relative pose is not finite, is refused with a warning before it is queued, logged, drawn or marked as closed | the fitness is the variance of the loop on all six axes: 0 would be a hard constraint that overrides all other factors. Not observed (smallest recorded value 0.0125 m²). A fitness just above 0 is still accepted with its full weight, as upstream |
 
 Build settings are otherwise upstream's: its `CMAKE_BUILD_TYPE "Realese"` matches no build type, so
 the code is compiled with `-O3` and without `NDEBUG` whatever colcon passes, as in ROS 1.
@@ -240,6 +242,23 @@ subscribed before playback, nor that the run started on the right scan. The vali
 procedure (P0.5 2.4) is `tools/replay_ros2.sh BAG RUN_DIR`: it starts playback only once the graph is
 ready, bounds every step and checks the outputs against the bag; use it for every result that is
 compared or reported.
+
+**GNSS input (optional, off by default).** Compared with the code before 3.5 on one synthetic drive; accuracy with a real
+receiver is not measured. What to know before using it (upstream behaviour unless a D number is given):
+- **It starts late.** A factor is added only if the position variance of the last keyframe reaches `poseCovThreshold`. With the
+  default of 25 m² that takes about 420 keyframes, 1 m apart on a straight line without loops (estimate from the
+  odometry variances). Upstream's GNSS example uses 0.
+- **Distances:** no factor until the last keyframe is 5 m from the first, then at most one every 5 m. Runs within 5 m never use GNSS.
+- The first valid message only sets the origin.
+- **The driver must fill in `status.status`.** The message default means "unknown" and is refused (D30).
+- **Missing altitude** (NaN) with `useGpsElevation: false`: the altitude of the origin is used, 0 m if the origin had none. The horizontal
+  error is about 0.016 m per km for each 100 m of height error; z in `/gnss_path` and `gnss_pose.txt` is then not meaningful.
+- **`useGpsElevation: false` assumes that z of the map is vertical:** it replaces z of the measurement by z of the pose. The map frame is the first
+  IMU frame; in `config/husky_sim.yaml` its x axis is vertical, so GNSS is not usable with that configuration as it is.
+- `mapping.extrinT_Gnss2Lidar` and `mapping.extrinR_Gnss2Lidar` align the GNSS frame (north, east, down) with the map frame. They are not the
+  lever arm of the antenna. Covariances are not rotated.
+- `useImuHeadingInitialization` is declared but not used.
+- `gnss_buffer` is filled outside `mtx_buffer`. Safe while callbacks and estimator share one thread.
 
 **Replay tools** (inside the container, workspace sourced):
 
