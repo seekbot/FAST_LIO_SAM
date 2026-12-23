@@ -81,6 +81,7 @@ add_library(ikd_Tree third_party/ikd-Tree/ikd_Tree.cpp)
 add_library(fast_lio_sam_core STATIC
   src/core/preprocessing/lidar_preprocessor.cpp
   src/core/estimation/imu_processor.cpp
+  src/core/estimation/lio_frontend.cpp
   src/core/estimation/process_model.cpp
   src/core/estimation/point_to_plane.cpp
   src/core/mapping/local_map.cpp
@@ -143,6 +144,9 @@ if(BUILD_TESTING)
 
   ament_add_gtest(test_imu_processor test/test_imu_processor.cpp)
   target_link_libraries(test_imu_processor fast_lio_sam_core ${PCL_LIBRARIES})
+
+  ament_add_gtest(test_lio_frontend test/test_lio_frontend.cpp)
+  target_link_libraries(test_lio_frontend fast_lio_sam_core ${PCL_LIBRARIES})
 
   ament_add_gtest(test_point_to_plane test/test_point_to_plane.cpp)
   target_link_libraries(test_point_to_plane fast_lio_sam_core ${PCL_LIBRARIES})
