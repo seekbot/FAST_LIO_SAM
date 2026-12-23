@@ -59,10 +59,9 @@
 #include "common_lib.h"
 #include "fast_lio_sam/core/common/point_types.hpp"
 #include "fast_lio_sam/core/estimation/imu_processor.hpp"
-#include "fast_lio_sam/core/estimation/process_model.hpp"
+#include "fast_lio_sam/core/estimation/lio_frontend.hpp"
 #include "fast_lio_sam/ros/lidar_conversion.hpp"
 #include "fast_lio_sam/ros/message_conversion.hpp"
-#include <ikd-Tree/ikd_Tree.h>
 
 #include <std_msgs/msg/header.hpp>
 #include <std_msgs/msg/float64_multi_array.hpp>
@@ -118,34 +117,25 @@
 // using namespace gtsam;
 
 #define INIT_TIME (0.1)
-#define LASER_POINT_COV (0.001)
 #define PUBFRAME_PERIOD (20)
 
 bool pcd_save_en = false, time_sync_en = false, extrinsic_est_en = true, path_en = true;
 
-float res_last[100000] = {0.0}; // residuals, sum of squared point-to-plane distances
 float DET_RANGE = 300.0f;
-const float MOV_THRESHOLD = 1.5f;
 
 mutex mtx_buffer;
 condition_variable sig_buffer;
 
 string map_file_path, lid_topic, imu_topic;
 
-double res_mean_last = 0.05, total_residual = 0.0;
 double last_timestamp_lidar = 0, last_timestamp_imu = -1.0;
 double gyr_cov = 0.1, acc_cov = 0.1, b_gyr_cov = 0.0001, b_acc_cov = 0.0001;
 double filter_size_corner_min = 0, filter_size_surf_min = 0, filter_size_map_min = 0, fov_deg = 0;
 double cube_len = 0, HALF_FOV_COS = 0, FOV_DEG = 0, total_distance = 0, lidar_end_time = 0, first_lidar_time = 0.0;
-int effct_feat_num = 0, publish_count = 0;
-int iterCount = 0, feats_down_size = 0, NUM_MAX_ITERATIONS = 0, laserCloudValidNum = 0, pcd_save_interval = -1, pcd_index = 0;
-bool point_selected_surf[100000] = {0}; // whether the point is a plane feature
+int iterCount = 0, publish_count = 0, NUM_MAX_ITERATIONS = 0, laserCloudValidNum = 0, pcd_save_interval = -1, pcd_index = 0;
 bool lidar_pushed, flg_first_scan = true, flg_exit = false, flg_EKF_inited;
 bool scan_pub_en = false, dense_pub_en = false, scan_body_pub_en = false;
 
-vector<vector<int>> pointSearchInd_surf;
-vector<BoxPointType> cub_needrm; // ikd-tree: boxes of the map to remove
-vector<PointVector> Nearest_Points;
 vector<double> extrinT(3, 0.0);
 vector<double> extrinR(9, 0.0);
 deque<double> time_buffer;               // lidar times
@@ -154,20 +144,10 @@ deque<fast_lio_sam::core::ImuSample> imu_buffer;
 
 PointCloudXYZI::Ptr featsFromMap(new PointCloudXYZI());
 PointCloudXYZI::Ptr feats_undistort(new PointCloudXYZI());
-PointCloudXYZI::Ptr feats_down_body(new PointCloudXYZI());  // undistorted, downsampled single scan, lidar frame
-PointCloudXYZI::Ptr feats_down_world(new PointCloudXYZI()); // undistorted, downsampled single scan, world frame
-PointCloudXYZI::Ptr normvec(new PointCloudXYZI(100000, 1)); // local plane parameters of each feature point's match in the map, world frame
-PointCloudXYZI::Ptr laserCloudOri(new PointCloudXYZI(100000, 1));
-PointCloudXYZI::Ptr corr_normvect(new PointCloudXYZI(100000, 1)); // normal vectors of the matched points?
-PointCloudXYZI::Ptr _featsArray;                                  // ikd-tree: map points to remove
 
-pcl::VoxelGrid<PointType> downSizeFilterSurf; // voxel grid downsampling within one scan
+pcl::VoxelGrid<PointType> downSizeFilterSurf; // used only by saveMapService
 pcl::VoxelGrid<PointType> downSizeFilterMap;  // unused
 
-KD_TREE ikdtree;
-
-V3F XAxisPoint_body(LIDAR_SP_LEN, 0.0, 0.0);
-V3F XAxisPoint_world(LIDAR_SP_LEN, 0.0, 0.0);
 V3D euler_cur;
 V3D position_last(Zero3d);
 V3D Lidar_T_wrt_IMU(Zero3d); // T lidar to imu (imu = r * lidar + t)
@@ -175,7 +155,6 @@ M3D Lidar_R_wrt_IMU(Eye3d);  // R lidar to imu (imu = r * lidar + t)
 
 /*** EKF inputs and output ***/
 MeasureGroup Measures;
-esekfom::esekf<state_ikfom, 12, input_ikfom> kf; // state, noise dimension, input
 state_ikfom state_point;
 vect3 pos_lid; // lidar position in the world frame
 
@@ -189,6 +168,7 @@ int lidar_type = 0; // fast_lio_sam::ros::LidarType
 fast_lio_sam::core::LidarPreprocessorParams preprocess_params;
 std::unique_ptr<fast_lio_sam::core::LidarPreprocessor> preprocessor;    // created in main()
 std::unique_ptr<fast_lio_sam::core::ImuProcessor> imu_processor;        // created in main()
+std::unique_ptr<fast_lio_sam::core::LioFrontend> lio_frontend;          // created in main()
 
 /*back end*/
 vector<pcl::PointCloud<PointType>::Ptr> cornerCloudKeyFrames; // corner points of all past keyframes (downsampled)
@@ -480,8 +460,6 @@ void allocateMemory()
 
     kdtreeSurroundingKeyPoses.reset(new pcl::KdTreeFLANN<PointType>());
     kdtreeHistoryKeyPoses.reset(new pcl::KdTreeFLANN<PointType>());
-
-    laserCloudOri.reset(new pcl::PointCloud<PointType>());
 
     kdtreeCornerFromMap.reset(new pcl::KdTreeFLANN<PointType>());
     kdtreeSurfFromMap.reset(new pcl::KdTreeFLANN<PointType>());
@@ -838,17 +816,16 @@ void saveKeyFramesAndFactor()
     thisPose6D.yaw = latestEstimate.rotation().yaw();
     thisPose6D.time = lidar_end_time;
 
-    // update the ESKF state and covariance
-    state_ikfom state_updated = kf.get_x(); // get cur_pose (not yet corrected)
-    Eigen::Vector3d pos(latestEstimate.translation().x(), latestEstimate.translation().y(), latestEstimate.translation().z());
-    Eigen::Quaterniond q = EulerToQuat(latestEstimate.rotation().roll(), latestEstimate.rotation().pitch(), latestEstimate.rotation().yaw());
+    Eigen::Vector3d pos(latestEstimate.translation().x(),
+                        latestEstimate.translation().y(),
+                        latestEstimate.translation().z());
+    Eigen::Quaterniond q = EulerToQuat(latestEstimate.rotation().roll(),
+                                       latestEstimate.rotation().pitch(),
+                                       latestEstimate.rotation().yaw());
 
-    // update the state
-    state_updated.pos = pos;
-    state_updated.rot =  q;
-    state_point = state_updated; // update state_point; used for visualisation
-    // if(aLoopIsClosed == true )
-    kf.change_x(state_updated);  // correct cur_pose with the isam2 result
+    // correct the filter pose with isam2 result
+    lio_frontend->CorrectPose(pos, q);
+    state_point = lio_frontend->filter().get_x();
 
     // TODO: correcting P needs study; doing it the way yanliangwang does (modifying p) makes it diverge
     // esekfom::esekf<state_ikfom, 12, input_ikfom>::cov P_updated = kf.get_P(); // get the covariance matrix of the current state estimate
@@ -927,12 +904,10 @@ void recontructIKdTree(){
 
         std::cout << "subMapKeyFramesDS sizes  =  "   << subMapKeyFramesDS->points.size()  << std::endl;
         
-        ikdtree.reconstruct(subMapKeyFramesDS->points);
+        lio_frontend->RebuildMap(subMapKeyFramesDS->points);
         updateKdtreeCount = 0;
-        RCLCPP_INFO(kLogger, "Reconstructed  ikdtree ");
-        int featsFromMapNum = ikdtree.validnum();
-        std::cout << "featsFromMapNum = " << featsFromMapNum << "\t"
-                  << "kdtree_size_st = " << ikdtree.size() << std::endl;
+        RCLCPP_INFO(kLogger, "Reconstructed ikdtree ");
+        std::cout << "featsFromMapNum = " << lio_frontend->map().NumPoints() << std::endl;
     }
         updateKdtreeCount ++ ; 
 }
@@ -1175,29 +1150,6 @@ void pointBodyToWorld_ikfom(PointType const *const pi, PointType *const po, stat
 }
 
 // transform a local point into the world frame using the current body (lidar) state
-void pointBodyToWorld(PointType const *const pi, PointType *const po)
-{
-    V3D p_body(pi->x, pi->y, pi->z);
-    // world <-- imu <-- lidar
-    V3D p_global(state_point.rot * (state_point.offset_R_L_I * p_body + state_point.offset_T_L_I) + state_point.pos);
-
-    po->x = p_global(0);
-    po->y = p_global(1);
-    po->z = p_global(2);
-    po->intensity = pi->intensity;
-}
-
-template <typename T>
-void pointBodyToWorld(const Matrix<T, 3, 1> &pi, Matrix<T, 3, 1> &po)
-{
-    V3D p_body(pi[0], pi[1], pi[2]);
-    V3D p_global(state_point.rot * (state_point.offset_R_L_I * p_body + state_point.offset_T_L_I) + state_point.pos);
-
-    po[0] = p_global(0);
-    po[1] = p_global(1);
-    po[2] = p_global(2);
-}
-
 void RGBpointBodyToWorld(PointType const *const pi, PointType *const po)        //  lidar2world
 {
     V3D p_body(pi->x, pi->y, pi->z);
@@ -1229,80 +1181,6 @@ void RGBpointBodyLidarToIMU(PointType const *const pi, PointType *const po)
     po->y = p_body_imu(1);
     po->z = p_body_imu(2);
     po->intensity = pi->intensity;
-}
-
-void points_cache_collect()
-{
-    PointVector points_history;
-    ikdtree.acquire_removed_points(points_history);
-    for (int i = 0; i < points_history.size(); i++)
-        _featsArray->push_back(points_history[i]);
-}
-
-// split the scene by the lidar FoV
-BoxPointType LocalMap_Points; // ikd-tree: corners of the local map box
-bool Localmap_Initialized = false;
-void lasermap_fov_segment()
-{
-    cub_needrm.clear(); // clear the regions to remove
-    pointBodyToWorld(XAxisPoint_body, XAxisPoint_world); // X-axis split point in the world frame
-    V3D pos_LiD = pos_lid;                               // lidar position in the global frame
-
-    // initialise the local map box corners, centred on the lidar position in the world frame
-    if (!Localmap_Initialized)
-    {
-        for (int i = 0; i < 3; i++)
-        {
-            LocalMap_Points.vertex_min[i] = pos_LiD(i) - cube_len / 2.0;
-            LocalMap_Points.vertex_max[i] = pos_LiD(i) + cube_len / 2.0;
-        }
-        Localmap_Initialized = true;
-        return;
-    }
-
-    float dist_to_map_edge[3][2]; // distance to the local map boundary in each direction
-    bool need_move = false;
-    for (int i = 0; i < 3; i++)
-    {
-        dist_to_map_edge[i][0] = fabs(pos_LiD(i) - LocalMap_Points.vertex_min[i]);
-        dist_to_map_edge[i][1] = fabs(pos_LiD(i) - LocalMap_Points.vertex_max[i]);
-
-        // too close to the boundary in some direction: mark need_move
-        if (dist_to_map_edge[i][0] <= MOV_THRESHOLD * DET_RANGE || dist_to_map_edge[i][1] <= MOV_THRESHOLD * DET_RANGE)
-            need_move = true;
-    }
-
-    // nothing to remove: return
-    if (!need_move)
-        return;
-
-    BoxPointType New_LocalMap_Points, tmp_boxpoints;
-    New_LocalMap_Points = LocalMap_Points; // new local map corners
-    float mov_dist = max((cube_len - 2.0 * MOV_THRESHOLD * DET_RANGE) * 0.5 * 0.9, double(DET_RANGE * (MOV_THRESHOLD - 1)));
-    for (int i = 0; i < 3; i++)
-    {
-        tmp_boxpoints = LocalMap_Points;
-        // distance to the minimum corner of the box
-        if (dist_to_map_edge[i][0] <= MOV_THRESHOLD * DET_RANGE)
-        {
-            New_LocalMap_Points.vertex_max[i] -= mov_dist;
-            New_LocalMap_Points.vertex_min[i] -= mov_dist;
-            tmp_boxpoints.vertex_min[i] = LocalMap_Points.vertex_max[i] - mov_dist;
-            cub_needrm.push_back(tmp_boxpoints); // remove the far boxes
-        }
-        else if (dist_to_map_edge[i][1] <= MOV_THRESHOLD * DET_RANGE)
-        {
-            New_LocalMap_Points.vertex_max[i] += mov_dist;
-            New_LocalMap_Points.vertex_min[i] += mov_dist;
-            tmp_boxpoints.vertex_max[i] = LocalMap_Points.vertex_min[i] + mov_dist;
-            cub_needrm.push_back(tmp_boxpoints);
-        }
-    }
-    LocalMap_Points = New_LocalMap_Points;
-
-    points_cache_collect();
-    if (cub_needrm.size() > 0)
-        ikdtree.Delete_Point_Boxes(cub_needrm);
 }
 
 void standard_pcl_cbk(const sensor_msgs::msg::PointCloud2::ConstSharedPtr &msg)
@@ -1515,69 +1393,13 @@ bool sync_packages(MeasureGroup &meas)
     return true;
 }
 
-int process_increments = 0;
-void map_incremental()
-{
-    PointVector PointToAdd;            // points to add to the ikd-tree
-    PointVector PointNoNeedDownsample; // points added to the ikd-tree without downsampling
-    PointToAdd.reserve(feats_down_size);
-    PointNoNeedDownsample.reserve(feats_down_size);
-
-    // decide by distance to the centre of the point's box whether downsampling is needed
-    for (int i = 0; i < feats_down_size; i++)
-    {
-        /* transform to world frame */
-        pointBodyToWorld(&(feats_down_body->points[i]), &(feats_down_world->points[i]));
-        /* decide if need add to map */
-        if (!Nearest_Points[i].empty() && flg_EKF_inited)
-        {
-            const PointVector &points_near = Nearest_Points[i];
-            bool need_add = true;
-            BoxPointType Box_of_Point;
-            PointType downsample_result, mid_point;
-            mid_point.x = floor(feats_down_world->points[i].x / filter_size_map_min) * filter_size_map_min + 0.5 * filter_size_map_min;
-            mid_point.y = floor(feats_down_world->points[i].y / filter_size_map_min) * filter_size_map_min + 0.5 * filter_size_map_min;
-            mid_point.z = floor(feats_down_world->points[i].z / filter_size_map_min) * filter_size_map_min + 0.5 * filter_size_map_min;
-            float dist = calc_dist(feats_down_world->points[i], mid_point); // distance of the current point to the box centre
-
-            // check the nearest point's x, y, z distance to the centre to decide whether to downsample on insertion
-            if (fabs(points_near[0].x - mid_point.x) > 0.5 * filter_size_map_min && fabs(points_near[0].y - mid_point.y) > 0.5 * filter_size_map_min && fabs(points_near[0].z - mid_point.z) > 0.5 * filter_size_map_min)
-            {
-                PointNoNeedDownsample.push_back(feats_down_world->points[i]); // if all three distances exceed half the map grid size, no downsampling needed
-                continue;
-            }
-
-            // check the distance of the current point's NUM_MATCH_POINTS neighbours to the box centre
-            for (int readd_i = 0; readd_i < NUM_MATCH_POINTS; readd_i++)
-            {
-                if (points_near.size() < NUM_MATCH_POINTS)
-                    break;
-                if (calc_dist(points_near[readd_i], mid_point) < dist) // if a neighbour is closer to the centre than the current point, the current point is not added
-                {
-                    need_add = false;
-                    break;
-                }
-            }
-            if (need_add)
-                PointToAdd.push_back(feats_down_world->points[i]);
-        }
-        else
-        {
-            PointToAdd.push_back(feats_down_world->points[i]);
-        }
-    }
-
-    ikdtree.Add_Points(PointToAdd, true);               // added with downsampling
-    ikdtree.Add_Points(PointNoNeedDownsample, false);   // added without downsampling
-}
-
 PointCloudXYZI::Ptr pcl_wait_pub(new PointCloudXYZI(500000, 1));
 PointCloudXYZI::Ptr pcl_wait_save(new PointCloudXYZI());
 void publish_frame_world(const rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr &pubLaserCloudFull)         // convert the dense cloud from imu to world
 {
     if (scan_pub_en)
     {
-        PointCloudXYZI::Ptr laserCloudFullRes(dense_pub_en ? feats_undistort : feats_down_body);
+        const PointCloudXYZI *laserCloudFullRes = dense_pub_en ? feats_undistort.get() : &lio_frontend->scan();
         int size = laserCloudFullRes->points.size();
         PointCloudXYZI::Ptr laserCloudWorld(
             new PointCloudXYZI(size, 1));
@@ -1646,22 +1468,6 @@ void publish_frame_body(const rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::
     publish_count -= PUBFRAME_PERIOD;
 }
 
-void publish_effect_world(const rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr &pubLaserCloudEffect)
-{
-    PointCloudXYZI::Ptr laserCloudWorld(
-        new PointCloudXYZI(effct_feat_num, 1));
-    for (int i = 0; i < effct_feat_num; i++)
-    {
-        RGBpointBodyToWorld(&laserCloudOri->points[i],
-                            &laserCloudWorld->points[i]);
-    }
-    sensor_msgs::msg::PointCloud2 laserCloudFullRes3;
-    pcl::toROSMsg(*laserCloudWorld, laserCloudFullRes3);
-    laserCloudFullRes3.header.stamp = SecToStamp(lidar_end_time);
-    laserCloudFullRes3.header.frame_id = "camera_init";
-    pubLaserCloudEffect->publish(laserCloudFullRes3);
-}
-
 void publish_map(const rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr &pubLaserCloudMap)
 {
     sensor_msgs::msg::PointCloud2 laserCloudMap;
@@ -1690,7 +1496,7 @@ void publish_odometry(const rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPt
     odomAftMapped.header.stamp = SecToStamp(lidar_end_time); // ros::Time().fromSec(lidar_end_time);
     set_posestamp(odomAftMapped.pose);
     pubOdomAftMapped->publish(odomAftMapped);
-    auto P = kf.get_P();
+    auto P = lio_frontend->filter().get_P();
     for (int i = 0; i < 6; i++)
     {
         int k = i < 3 ? i + 3 : i - 3;
@@ -1833,14 +1639,12 @@ void flushPendingLoops()
     }
 
     // filter pose kept relative to the last keyframe; T_c' = T_ln * T_lo^-1 * T_c
-    state_ikfom state_updated = kf.get_x();
-    const gtsam::Pose3 cur(gtsam::Rot3(state_updated.rot.toRotationMatrix()),
-                           state_updated.pos);
+    const state_ikfom state = lio_frontend->filter().get_x();
+    const gtsam::Pose3 cur(gtsam::Rot3(state.rot.toRotationMatrix()), state.pos);
     const gtsam::Pose3 corrected = lastAfter * lastBefore.inverse() * cur;
-    state_updated.pos = corrected.translation();
-    state_updated.rot = Eigen::Quaterniond(corrected.rotation().matrix());
-    state_point = state_updated;
-    kf.change_x(state_updated);
+    lio_frontend->CorrectPose(corrected.translation(),
+                              Eigen::Quaterniond(corrected.rotation().matrix()));
+    state_point = lio_frontend->filter().get_x();
     correctPoses(); // path, ikd-Tree, "ISMA2 Update"; clears aLoopIsClosed
 }
 
@@ -2040,131 +1844,6 @@ void publishGlobalMap()
     publishCloud(pubLaserCloudSurround, globalMapKeyFramesDS, timeLaserInfoStamp, odometryFrame);
 }
 
-// build the H matrix
-void h_share_model(state_ikfom &s, esekfom::dyn_share_datastruct<double> &ekfom_data)
-{
-    laserCloudOri->clear();
-    corr_normvect->clear();
-    total_residual = 0.0;
-
-/** closest surface search and residual computation **/
-#ifdef MP_EN
-    omp_set_num_threads(MP_PROC_NUM);
-#pragma omp parallel for
-#endif
-    for (int i = 0; i < feats_down_size; i++) // check whether each point's neighbourhood fits the plane assumption
-    {
-        PointType &point_body = feats_down_body->points[i];   // lidar frame coordinates
-        PointType &point_world = feats_down_world->points[i]; // world frame coordinates of the lidar point
-
-        /* transform to world frame */
-        V3D p_body(point_body.x, point_body.y, point_body.z);                     // lidar frame coordinates
-        V3D p_global(s.rot * (s.offset_R_L_I * p_body + s.offset_T_L_I) + s.pos); // world frame coordinates
-        point_world.x = p_global(0);
-        point_world.y = p_global(1);
-        point_world.z = p_global(2);
-        point_world.intensity = point_body.intensity;
-
-        vector<float> pointSearchSqDis(NUM_MATCH_POINTS);
-
-        auto &points_near = Nearest_Points[i];
-
-        if (ekfom_data.converge)        // if converged
-        {
-            /** Find the closest surfaces in the map **/
-            // find 5 nearest points in the ikdtree (world frame) for the plane fit
-            ikdtree.Nearest_Search(point_world, NUM_MATCH_POINTS, points_near, pointSearchSqDis);
-            // more than NUM_MATCH_POINTS neighbours and max distance <= 5: point_selected_surf = true
-            point_selected_surf[i] = points_near.size() < NUM_MATCH_POINTS ? false : pointSearchSqDis[NUM_MATCH_POINTS - 1] > 5 ? false
-                                                                                                                                : true;
-        }
-
-        // not a plane feature
-        if (!point_selected_surf[i])
-            continue;
-
-        VF(4)  pabcd;          // plane parameters a b c d
-        point_selected_surf[i] = false; // second plane point check
-        // fit a local plane; returns whether there are inliers beyond the distance threshold
-        if (esti_plane(pabcd, points_near, 0.1f))
-        {
-            // plane distance
-            float pd2 = pabcd(0) * point_world.x + pabcd(1) * point_world.y + pabcd(2) * point_world.z + pabcd(3);
-            float s = 1 - 0.9 * fabs(pd2) / sqrt(p_body.norm()); // criterion: 1 - 0.9 * (point-to-plane distance / point-to-lidar-origin distance)
-
-            if (s > 0.9)
-            {
-                point_selected_surf[i] = true;
-                normvec->points[i].x = pabcd(0);
-                normvec->points[i].y = pabcd(1);
-                normvec->points[i].z = pabcd(2);
-                normvec->points[i].intensity = pd2; // intensity stores the point-to-plane residual
-                res_last[i] = abs(pd2);             // residual, distance
-            }
-        }
-    }
-
-    effct_feat_num = 0; // number of valid matches
-
-    for (int i = 0; i < feats_down_size; i++)
-    {
-        if (point_selected_surf[i])
-        {
-            laserCloudOri->points[effct_feat_num] = feats_down_body->points[i]; // plane feature points, body frame
-            corr_normvect->points[effct_feat_num] = normvec->points[i];         // plane parameters, world frame
-            total_residual += res_last[i];                                      // residual sum
-            effct_feat_num++;
-        }
-    }
-
-    if (effct_feat_num < 1)
-    {
-        ekfom_data.valid = false;
-        RCLCPP_WARN(kLogger, "No Effective Points! \n");
-        return;
-    }
-
-    res_mean_last = total_residual / effct_feat_num; // mean residual (distance)
-
-    /*** Computation of Measuremnt Jacobian matrix H and measurents vector ***/
-    ekfom_data.h_x = MatrixXd::Zero(effct_feat_num, 12); // H dimensions
-    ekfom_data.h.resize(effct_feat_num);                 // number of valid equations
-
-    for (int i = 0; i < effct_feat_num; i++)
-    {
-        const PointType &laser_p = laserCloudOri->points[i]; // plane feature point, lidar frame
-        V3D point_this_be(laser_p.x, laser_p.y, laser_p.z);
-        M3D point_be_crossmat;
-        point_be_crossmat = fast_lio_sam::core::Skew(point_this_be);
-        V3D point_this = s.offset_R_L_I * point_this_be + s.offset_T_L_I; // point coordinates in the current imu frame
-        M3D point_crossmat;
-        point_crossmat = fast_lio_sam::core::Skew(point_this); // skew-symmetric matrix of the point in the current imu frame
-
-        /*** get the normal vector of closest surface/corner ***/
-        const PointType &norm_p = corr_normvect->points[i];
-        V3D norm_vec(norm_p.x, norm_p.y, norm_p.z); // matched local normal vector, world frame
-
-        /*** calculate the Measuremnt Jacobian matrix H ***/
-        V3D C(s.rot.conjugate() * norm_vec); // rotate the matched local normal into the imu frame, corr_normal_I
-        V3D A(point_crossmat * C);           // residual derivative w.r.t. rotation: P(IMU)^ [R(imu <-- w) * normal_w]
-        // add the data to the matrix
-        if (extrinsic_est_en)
-        {
-            // B = lidar_p^ R(L <-- I) * corr_normal_I
-            // B = lidar_p^ R(L <-- I) * R(I <-- W) * normal_W
-            V3D B(point_be_crossmat * s.offset_R_L_I.conjugate() * C); // s.rot.conjugate()*norm_vec);
-            ekfom_data.h_x.block<1, 12>(i, 0) << norm_p.x, norm_p.y, norm_p.z, VEC_FROM_ARRAY(A), VEC_FROM_ARRAY(B), VEC_FROM_ARRAY(C);
-        }
-        else
-        {
-            ekfom_data.h_x.block<1, 12>(i, 0) << norm_p.x, norm_p.y, norm_p.z, VEC_FROM_ARRAY(A), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0;
-        }
-
-        /*** Measuremnt: distance to the closest surface/corner ***/
-        ekfom_data.h(i) = -norm_p.intensity;
-    }
-}
-
 // declares a ROS 2 parameter and reads it into value, as nh.param() did
 template <typename T>
 void GetParam(const rclcpp::Node::SharedPtr &node, const std::string &name, T &value, const T &default_value)
@@ -2344,14 +2023,7 @@ int main(int argc, char **argv)
     FOV_DEG = (fov_deg + 10.0) > 179.9 ? 179.9 : (fov_deg + 10.0);
     HALF_FOV_COS = cos((FOV_DEG)*0.5 * PI_M / 180.0);
 
-    _featsArray.reset(new PointCloudXYZI());
-
-    memset(point_selected_surf, true, sizeof(point_selected_surf));
-    memset(res_last, -1000.0f, sizeof(res_last));
-    downSizeFilterSurf.setLeafSize(filter_size_surf_min, filter_size_surf_min, filter_size_surf_min);
     downSizeFilterMap.setLeafSize(filter_size_map_min, filter_size_map_min, filter_size_map_min);
-    memset(point_selected_surf, true, sizeof(point_selected_surf)); // duplicate?
-    memset(res_last, -1000.0f, sizeof(res_last));
 
     // set the imu-lidar extrinsic, imu parameters etc.
     if (!ExtrinsicFromParams("mapping.extrinsic_T", "mapping.extrinsic_R",
@@ -2379,14 +2051,15 @@ int main(int argc, char **argv)
     }
 #endif
 
-    double epsi[23] = {0.001};
-    fill(epsi, epsi + 23, 0.001);
-    /// initialise; h_share_model defines the plane search and residual computation
-    kf.init_dyn_share(fast_lio_sam::core::ProcessModel,
-                      fast_lio_sam::core::ProcessModelJacobianX,
-                      fast_lio_sam::core::ProcessModelJacobianW,
-                      h_share_model, NUM_MAX_ITERATIONS, epsi);
-
+    fast_lio_sam::core::LioFrontendParams frontend_params;
+    frontend_params.max_iters = NUM_MAX_ITERATIONS;
+    frontend_params.scan_voxel_size = filter_size_surf_min;
+    frontend_params.estimate_extrinsic = extrinsic_est_en;
+    frontend_params.map.cube_side = cube_len;
+    frontend_params.map.det_range = DET_RANGE;
+    frontend_params.map.voxel_size = filter_size_map_min;
+    lio_frontend =
+        std::make_unique<fast_lio_sam::core::LioFrontend>(frontend_params);
     /*** debug record ***/
     ofstream fout_pre(DEBUG_FILE_DIR("mat_pre.txt"), ios::out);
     for (const char *name : {"mat_out.txt", "dbg.txt", "pos_log.txt"})
@@ -2475,7 +2148,7 @@ int main(int argc, char **argv)
             // propagate with the imu data and lidar data to undistort the cloud; interval sampling or feature extraction already done
             // feats_undistort is the undistorted cloud, lidar frame
             const bool was_initialized = imu_processor->initialized();
-            if (!imu_processor->Process(Measures, kf, *feats_undistort))
+            if (!imu_processor->Process(Measures, lio_frontend->filter(), *feats_undistort))
             {
                 RCLCPP_WARN(kLogger, "LiDAR scan %.6f: no new IMU samples, scan skipped",
                             Measures.lidar_beg_time);
@@ -2486,7 +2159,7 @@ int main(int argc, char **argv)
                 RCLCPP_INFO(kLogger, "IMU Initial Done");
                 ofstream(DEBUG_FILE_DIR("imu.txt"), ios::out);  // empty file, kept until parameter cleanup
             }
-            state_point = kf.get_x();                                               // predicted body state after forward propagation
+            state_point = lio_frontend->filter().get_x();                           // predicted body state after forward propagation
             pos_lid = state_point.pos + state_point.rot * state_point.offset_T_L_I; // lidar position in the global frame
 
             if (feats_undistort->empty() || (feats_undistort == NULL))
@@ -2498,67 +2171,36 @@ int main(int argc, char **argv)
             // check that the current lidar time is far enough from the earliest lidar time
             flg_EKF_inited = (Measures.lidar_beg_time - first_lidar_time) < INIT_TIME ? false : true;
 
-            /*** Segment the map in lidar FOV ***/
-            lasermap_fov_segment(); // re-centre the local map box on the lidar position in W and remove far points
-
-            /*** downsample the feature points in a scan ***/
-            downSizeFilterSurf.setInputCloud(feats_undistort);
-            downSizeFilterSurf.filter(*feats_down_body);
-            feats_down_size = feats_down_body->points.size(); // number of points in the current frame after downsampling
-
-            /*** initialize the map kdtree ***/
-            if (ikdtree.Root_Node == nullptr)
-            {
-                if (feats_down_size > 5)
-                {
-                    ikdtree.set_downsample_param(filter_size_map_min);
-                    feats_down_world->resize(feats_down_size);
-                    for (int i = 0; i < feats_down_size; i++)
-                    {
-                        pointBodyToWorld(&(feats_down_body->points[i]), &(feats_down_world->points[i])); // point into the world frame
-                    }
-                    // initialise the ikd-tree with the downsampled current frame in the world frame
-                    ikdtree.Build(feats_down_world->points);
-                }
-                continue;
-            }
-            int featsFromMapNum = ikdtree.validnum();
-
-            // cout<<"[ mapping ]: In num: "<<feats_undistort->points.size()<<" downsamp "<<feats_down_size<<" Map num: "<<featsFromMapNum<<"effect num:"<<effct_feat_num<<endl;
-
-            /*** ICP and iterated Kalman filter update ***/
-            if (feats_down_size < 5)
+            /*** scan matching and iterated Kalman filter update ***/
+            const fast_lio_sam::core::ScanResult result = lio_frontend->ProcessScan(feats_undistort);
+            if (result == fast_lio_sam::core::ScanResult::kSkipped)
             {
                 RCLCPP_WARN(kLogger, "No point, skip this scan!\n");
+            }
+            if (result != fast_lio_sam::core::ScanResult::kUpdated)
+            {
                 continue;
             }
-
-            normvec->resize(feats_down_size);
-            feats_down_world->resize(feats_down_size);
-
-            // lidar --> imu
-            V3D ext_euler = SO3ToEuler(state_point.offset_R_L_I);
-            fout_pre << setw(20) << Measures.lidar_beg_time - first_lidar_time << " " << euler_cur.transpose() << " " << state_point.pos.transpose() << " " << ext_euler.transpose() << " " << state_point.offset_T_L_I.transpose() << " " << state_point.vel.transpose()
-                     << " " << state_point.bg.transpose() << " " << state_point.ba.transpose() << " " << state_point.grav << endl;
-
-            if (visulize_IkdtreeMap) // If you need to see map point, change to "if(1)"
+            if (lio_frontend->num_matches() == 0)
             {
-                PointVector().swap(ikdtree.PCL_Storage);
-                ikdtree.flatten(ikdtree.Root_Node, ikdtree.PCL_Storage, NOT_RECORD);
-                featsFromMap->clear();
-                featsFromMap->points = ikdtree.PCL_Storage;
+                RCLCPP_WARN(kLogger, "No Effective Points! \n");
+            }
+
+            // predicted state (state_point is not updated yet)
+            V3D ext_euler = SO3ToEuler(state_point.offset_R_L_I);
+            fout_pre << setw(20) << Measures.lidar_beg_time - first_lidar_time << " "
+                     << euler_cur.transpose() << " " << state_point.pos.transpose() << " "
+                     << ext_euler.transpose() << " " << state_point.offset_T_L_I.transpose() << " "
+                     << state_point.vel.transpose() << " " << state_point.bg.transpose() << " "
+                     << state_point.ba.transpose() << " " << state_point.grav << endl;
+            if (visulize_IkdtreeMap)
+            {
+                featsFromMap->points = lio_frontend->map().Points();
                 publish_map(pubLaserCloudMap);
             }
 
-            pointSearchInd_surf.resize(feats_down_size);
-            Nearest_Points.resize(feats_down_size);
-            int rematch_num = 0;
-            bool nearest_search_en = true; //
+            state_point = lio_frontend->filter().get_x();
 
-            /*** iterated state estimation ***/
-            double solve_H_time = 0;
-            kf.update_iterated_dyn_share_modified(LASER_POINT_COV, solve_H_time); // predict, update
-            state_point = kf.get_x();
             euler_cur = SO3ToEuler(state_point.rot);
             pos_lid = state_point.pos + state_point.rot * state_point.offset_T_L_I; // lidar position in the world frame
             geoQuat.x = state_point.rot.coeffs()[0];                                // current imu attitude quaternion in the world frame
@@ -2579,7 +2221,7 @@ int main(int argc, char **argv)
             /******* Publish odometry *******/
             publish_odometry(pubOdomAftMapped);
             /*** add the feature points to map kdtree ***/
-            map_incremental();
+            lio_frontend->AddScanToMap(flg_EKF_inited);
             /******* Publish points *******/
             if (path_en){
                 publish_path(pubPath);
