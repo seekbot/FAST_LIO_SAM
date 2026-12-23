@@ -75,6 +75,7 @@ include/fast_lio_sam/core/        (.cpp mirrored in src/core/ where needed)
     filter_state.hpp              3.3     from use-ikfom.hpp
     so3_math.hpp                  3.3     from so3_math.h
     imu_processor.hpp             3.3     filter prediction and deskewing
+    point_to_plane.hpp            3.4     plane fit, distance, gate, Jacobian row
     lio_frontend.hpp              3.4     iterated filter update, plane residuals
   mapping/
     local_map.hpp                 3.4     ikd-Tree and its map box
@@ -181,7 +182,7 @@ versions together.
 | 12 | build structure: headers safe in several translation units, ikd-Tree and IKFoM in `third_party/` (SYSTEM includes), ROS-free static library `fast_lio_sam_core` with the IKFoM process model (`include/fast_lio_sam/core/`, `src/core/`) | done (P0.5 3.1: 5 of 5 replays IDENTICAL to `N_1`) |
 | 13 | LiDAR preprocessing in the ROS-free core (P0.5 3.2) | done: feature extraction removed (D18), empty-scan guard (D19), core `LidarPreprocessor` and ROS conversion with unit tests, `preprocess.cpp/.h` removed (D20, D21); 3 of 3 replays IDENTICAL to `N_1` |
 | 14 | IMU processing in the ROS-free core (P0.5 3.3) | done: filter state and SO(3) functions moved to `core/estimation/` (from `use-ikfom.hpp`, `so3_math.h`; unused `StatesGroup`, `RotMtoEuler`, `skew_sym_mat` dropped); core `ImuProcessor` with known-motion unit tests, used by the node (`IMU_Processing.hpp` removed, D22); scans without new IMU samples skipped (D23); 3 of 3 replays IDENTICAL to `N_1` |
-| 15 | local map and LiDAR-inertial front end in the ROS-free core (P0.5 3.4) | in progress: timing log removed (D24); core `LocalMap` with unit tests, not yet used by the node; next `LioFrontend` |
+| 15 | local map and LiDAR-inertial front end in the ROS-free core (P0.5 3.4) | in progress: timing log removed (D24); core `LocalMap` and point-to-plane functions with unit tests, not yet used by the node; next `LioFrontend` |
 
 **Differences from `ros1-ref` so far:**
 
@@ -212,6 +213,7 @@ versions together.
 | D22 | **interface removed:** `msg/Pose6D.msg`. The core `ImuProcessor` replaces `ImuProcess` and keeps its predicted poses in a private struct; same output. IMU messages are converted to `ImuSample` in the callback. The upstream default process noise (`process_noise_cov`) is gone: the configured noise overwrote it before every prediction | the message was only an internal container; no package in the workspace uses it |
 | D23 | **bug fix:** a scan without IMU samples newer than the last prediction (none, or all at or before its end) is skipped with `LiDAR scan <time>: no new IMU samples, scan skipped`. No earlier cloud is matched again; the filter, the last prediction time and the last IMU sample stay unchanged; the next scan continues from them, and its deskewing uses the real start time of the gap | upstream matched the previous scan again (no samples), or predicted without IMU input, i.e. in free fall (only old samples, after a clock reset for example) |
 | D24 | **capability removed:** the timing log (`Log/fast_lio_time_log.csv`, the `[ mapping ]` console line, the contents of `mat_out.txt` and `pos_log.txt`). `runtime_pos_log_enable` stays declared (default `false`) and `true` stops the node at startup (exit 1). The three files that were empty without it (`mat_out.txt`, `dbg.txt`, `pos_log.txt`) are still created | measurements belong in tools, not in the estimator. Its arrays took 69 MB, and one of them was written on every scan even when the log was off, past its end after 720,000 scans |
+| D25 | **invalid input:** the plane fit refuses points without a finite plane (for example five equal points at the origin). Valid input gives bit-identical planes | upstream returned NaN coefficients, which only the later distance gate rejected; used by the node from P0.5 3.4.4 |
 
 Build settings are otherwise upstream's: its `CMAKE_BUILD_TYPE "Realese"` matches no build type, so
 the code is compiled with `-O3` and without `NDEBUG` whatever colcon passes, as in ROS 1.
@@ -296,6 +298,9 @@ intensities are not checked; validating them against real drivers is a future co
 - **`/save_map` changes later scans** (found by reading, to be fixed in P0.5 3.4.4). Saving uses the scan's voxel filter
   and leaves it at `mappingSurfLeafSize` (0.4 m) or the requested resolution, so mapping continues with that
   instead of `filter_size_surf` (0.5 m).
+- **Planes through the world origin** cannot be represented by the plane fit (upstream's `n·x + d = 0` divided by `d`). They
+  are usually refused, but a plane with a wrong normal can pass the 0.1 m check: five floor points at z = 0 in a
+  10 cm wide strip at x = 10 m are accepted as a wall. Kept as in upstream; frequency not measured.
 - **Deskewing is not validated on a real spinning LiDAR.** Checked with synthetic scans only, because the simulated
   LiDAR is a snapshot; pending until a suitable dataset is available.
 - **Missing IMU samples cannot be recovered** (D23). The prediction across the gap uses the average of the samples

@@ -82,6 +82,7 @@ add_library(fast_lio_sam_core STATIC
   src/core/preprocessing/lidar_preprocessor.cpp
   src/core/estimation/imu_processor.cpp
   src/core/estimation/process_model.cpp
+  src/core/estimation/point_to_plane.cpp
   src/core/mapping/local_map.cpp
 )
 target_compile_options(fast_lio_sam_core PRIVATE -Wall -Wextra -Wpedantic)
@@ -142,6 +143,9 @@ if(BUILD_TESTING)
 
   ament_add_gtest(test_imu_processor test/test_imu_processor.cpp)
   target_link_libraries(test_imu_processor fast_lio_sam_core ${PCL_LIBRARIES})
+
+  ament_add_gtest(test_point_to_plane test/test_point_to_plane.cpp)
+  target_link_libraries(test_point_to_plane fast_lio_sam_core ${PCL_LIBRARIES})
 
   ament_add_gtest(test_local_map test/test_local_map.cpp)
   target_link_libraries(test_local_map fast_lio_sam_core ${PCL_LIBRARIES})
