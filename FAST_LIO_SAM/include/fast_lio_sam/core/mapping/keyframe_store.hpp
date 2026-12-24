@@ -54,6 +54,11 @@ private:
     KeyframeSnapshot keyframes_;
 };
 
+// Same as pcl::getTransformation and pcl::getTranslationAndEulerAngles, in float throughout.
+// PCL's sin and asin are float or double, depending on the headers included before.
+Eigen::Affine3f ToAffine(const PosePoint &pose);
+PosePoint ToPosePoint(const Eigen::Affine3f &transform);    // intensity and time are 0
+
 // True if the motion since the last keyframe reaches min_dist [m] or,
 // in roll, pitch or yaw, min_angle [rad]
 bool IsNewKeyframe(const PosePoint &last, const PosePoint &now,

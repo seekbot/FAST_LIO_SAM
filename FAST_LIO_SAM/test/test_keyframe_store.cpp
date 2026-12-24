@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <atomic>
+#include <cmath>
 #include <stdexcept>
 #include <thread>
 #include <vector>
@@ -46,6 +47,46 @@ TEST(IsNewKeyframe, UsesTheMotionSinceTheLastKeyframe) {
     EXPECT_TRUE(IsNewKeyframe(origin, Pose(1.0f, 0.0f, 0.0f), 1.0f, 0.2f));     // the limit counts
     EXPECT_TRUE(IsNewKeyframe(origin, Pose(0.0f, 0.0f, 0.0f, 0.21f), 1.0f, 0.2f));
     EXPECT_TRUE(IsNewKeyframe(origin, Pose(0.0f, 0.0f, 0.0f, 0.0f, -0.21f), 1.0f, 0.2f));
+}
+
+// Computed in float. A double sin or asin, rounded afterwards, can differ in the last bit;
+// for how many inputs depends on the math library, so the counts are only recorded.
+TEST(ToAffine, UsesFloatFunctions) {
+    int sin_differs = 0;
+    int asin_differs = 0;
+    for (int i = 1; i < 20000; i++) {
+        const float angle = 0.00007f * i;       // up to 1.4 rad
+        ASSERT_EQ(ToAffine(Pose(0, 0, 0, angle, 0, 0))(2, 1), std::sin(angle));
+        ASSERT_EQ(ToAffine(Pose(0, 0, 0, 0, angle, 0))(2, 0), -std::sin(angle));
+        const Eigen::Affine3f yawed = ToAffine(Pose(0, 0, 0, 0, 0, angle));
+        ASSERT_EQ(yawed(1, 0), std::sin(angle));
+        ASSERT_EQ(yawed(0, 0), std::cos(angle));
+        sin_differs += std::sin(angle) != static_cast<float>(std::sin(double(angle)));
+
+        Eigen::Affine3f pitched = Eigen::Affine3f::Identity();
+        const float sine = 0.00005f * i;
+        pitched(2, 0) = -sine;
+        ASSERT_EQ(ToPosePoint(pitched).pitch, std::asin(sine));
+        asin_differs += std::asin(sine) != static_cast<float>(std::asin(double(sine)));
+    }
+    RecordProperty("sin_differs", sin_differs);
+    RecordProperty("asin_differs", asin_differs);
+}
+
+TEST(ToAffine, AndBack) {
+    const PosePoint pose = Pose(1.0f, -2.0f, 3.0f, 0.3f, -0.4f, 2.5f);
+    const Eigen::Affine3f transform = ToAffine(pose);
+    const Eigen::Matrix3f expected = (Eigen::AngleAxisf(2.5f, Eigen::Vector3f::UnitZ()) *
+                                      Eigen::AngleAxisf(-0.4f, Eigen::Vector3f::UnitY()) *
+                                      Eigen::AngleAxisf(0.3f, Eigen::Vector3f::UnitX())).toRotationMatrix();
+    EXPECT_LT((transform.linear() - expected).cwiseAbs().maxCoeff(), 1e-6f);
+    const PosePoint back = ToPosePoint(transform);
+    EXPECT_EQ(back.x, 1.0f);
+    EXPECT_EQ(back.y, -2.0f);
+    EXPECT_EQ(back.z, 3.0f);
+    EXPECT_NEAR(back.roll, 0.3f, 1e-6f);
+    EXPECT_NEAR(back.pitch, -0.4f, 1e-6f);
+    EXPECT_NEAR(back.yaw, 2.5f, 1e-6f);
 }
 
 TEST(KeyframeStore, SetsTheIndexAndKeepsItWithTheTime) {

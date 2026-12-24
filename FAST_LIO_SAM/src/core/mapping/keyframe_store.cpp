@@ -3,18 +3,12 @@
 #include <cmath>
 #include <stdexcept>
 
-#include <pcl/common/transforms.h>
 #include <pcl/filters/voxel_grid.h>
 #include <pcl/kdtree/kdtree_flann.h>
 
 namespace fast_lio_sam {
 namespace core {
 namespace {
-
-Eigen::Affine3f ToAffine(const PosePoint &pose) {
-    return pcl::getTransformation(pose.x, pose.y, pose.z,
-                                  pose.roll, pose.pitch, pose.yaw);
-}
 
 float Distance(const ScanPoint &a, const ScanPoint &b) {
     return std::sqrt((a.x - b.x) * (a.x - b.x) +
@@ -88,14 +82,39 @@ void KeyframeStore::Correct_(const std::vector<PosePoint> &corrected) {
     }
 }
 
+Eigen::Affine3f ToAffine(const PosePoint &pose) {
+    const float cy = std::cos(pose.yaw), sy = std::sin(pose.yaw);
+    const float cp = std::cos(pose.pitch), sp = std::sin(pose.pitch);
+    const float cr = std::cos(pose.roll), sr = std::sin(pose.roll);
+    const float sp_cr = sp * cr, sp_sr = sp * sr;
+    Eigen::Affine3f transform;
+    transform.matrix() << cy * cp, cy * sp_sr - sy * cr, sy * sr + cy * sp_cr, pose.x,
+                          sy * cp, cy * cr + sy * sp_sr, sy * sp_cr - cy * sr, pose.y,
+                          -sp, cp * sr, cp * cr, pose.z,
+                          0.0f, 0.0f, 0.0f, 1.0f;
+    return transform;
+}
+
+PosePoint ToPosePoint(const Eigen::Affine3f &transform) {
+    PosePoint pose;
+    pose.x = transform(0, 3);
+    pose.y = transform(1, 3);
+    pose.z = transform(2, 3);
+    pose.intensity = 0.0f;
+    pose.roll = std::atan2(transform(2, 1), transform(2, 2));
+    pose.pitch = std::asin(-transform(2, 0));
+    pose.yaw = std::atan2(transform(1, 0), transform(0, 0));
+    pose.time = 0.0;
+    return pose;
+}
+
 bool IsNewKeyframe(const PosePoint &last, const PosePoint &now,
                    const float min_dist, const float min_angle) {
-    const Eigen::Affine3f motion = ToAffine(last).inverse() * ToAffine(now);
-    float x, y, z, roll, pitch, yaw;
-    pcl::getTranslationAndEulerAngles(motion, x, y, z, roll, pitch, yaw);
-    const bool small = std::abs(roll) < min_angle && std::abs(pitch) < min_angle &&
-                       std::abs(yaw) < min_angle &&
-                       std::sqrt(x * x + y * y + z * z) < min_dist;
+    const PosePoint motion = ToPosePoint(ToAffine(last).inverse() * ToAffine(now));
+    const float dist = std::sqrt(motion.x * motion.x + motion.y * motion.y + motion.z * motion.z);
+    const bool small = std::abs(motion.roll) < min_angle &&
+                       std::abs(motion.pitch) < min_angle &&
+                       std::abs(motion.yaw) < min_angle && dist < min_dist;
     return !small;
 }
 
