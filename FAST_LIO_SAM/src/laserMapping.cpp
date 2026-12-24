@@ -198,9 +198,7 @@ rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr pubLoopConstr
 
 bool aLoopIsClosed = false;     // older poses changed; path and ikd-Tree not rebuilt yet
 map<int, int> loopIndexContainer; // from new to old
-vector<pair<int, int>> loopIndexQueue;
-vector<gtsam::Pose3> loopPoseQueue;
-vector<float> loopVarianceQueue;    // [m^2] ICP fitness
+vector<fast_lio_sam::core::LoopConstraint> loopQueue;   // found, not yet in the graph (guarded by mtx)
 deque<std_msgs::msg::Float64MultiArray> loopInfoVec;
 double shared_lidar_end_time = 0.0;  // [s] latest synchronized scan end time, updated every scan (guarded by mtx)
 double copy_lidar_end_time = 0.0;    // [s] value taken together with loop_keyframes
@@ -509,27 +507,21 @@ void addOdomFactor()
 bool addLoopFactor()
 {
     // take all queued loops at once (the loop thread appends under mtx)
-    vector<pair<int, int>> indexQueue;
-    vector<gtsam::Pose3> poseQueue;
-    vector<float> varianceQueue;
+    vector<fast_lio_sam::core::LoopConstraint> loops;
     {
         std::lock_guard<std::mutex> lock(mtx);
-        indexQueue.swap(loopIndexQueue);
-        poseQueue.swap(loopPoseQueue);
-        varianceQueue.swap(loopVarianceQueue);
+        loops.swap(loopQueue);
     }
     bool accepted = false;
-    for (size_t i = 0; i < indexQueue.size(); ++i)
+    for (const fast_lio_sam::core::LoopConstraint &loop : loops)
     {
-        const int from = indexQueue[i].first;   // newer keyframe
-        const int to = indexQueue[i].second;    // older keyframe
-        if (pose_graph.AddLoop(from, to, poseQueue[i], varianceQueue[i]))
+        if (pose_graph.AddLoop(loop))
         {
             accepted = true;
         }
         else
         {
-            RCLCPP_WARN(kLogger, "Loop %d-%d refused by the pose graph", from, to);
+            RCLCPP_ERROR(kLogger, "Loop %d-%d refused by the pose graph", loop.from, loop.to);
         }
     }
     return accepted;
@@ -894,13 +886,11 @@ void performLoopClosure()
     gtsam::Pose3 poseFrom = gtsam::Pose3(gtsam::Rot3::RzRyRx(roll, pitch, yaw), gtsam::Point3(x, y, z));
     // pose of the loop match frame
     gtsam::Pose3 poseTo = pclPointTogtsamPose3(loop_keyframes.poses[loopKeyPre]);
-    const gtsam::Pose3 relative = poseFrom.between(poseTo);
     const float fitness = icp.getFitnessScore();    // [m^2] used as the variance of the loop
-
-    // refused like in PoseGraph::AddLoop, before the loop is recorded anywhere;
-    // a fitness of 0 would make it a hard constraint
-    if (!relative.matrix().allFinite() || !std::isfinite(fitness) ||
-        fitness <= 0.0f)
+    const fast_lio_sam::core::LoopConstraint loop{loopKeyCur, loopKeyPre,
+                                                  poseFrom.between(poseTo), fitness};
+    // refused before the loop is recorded anywhere
+    if (!IsValid(loop))
     {
         RCLCPP_WARN_THROTTLE(kLogger, warn_clock, kWarnPeriodMs,
                              "Loop %d-%d refused: ICP fitness %g or relative pose invalid",
@@ -910,11 +900,10 @@ void performLoopClosure()
     std::cout << "loopNoiseQueue   =   " << fitness << std::endl;
 
     // data needed to add the loop factor
-    mtx.lock();
-    loopIndexQueue.push_back(make_pair(loopKeyCur, loopKeyPre));
-    loopPoseQueue.push_back(relative);
-    loopVarianceQueue.push_back(fitness);
-    mtx.unlock();
+    {
+        std::lock_guard<std::mutex> lock(mtx);
+        loopQueue.push_back(loop);
+    }
 
     loopIndexContainer[loopKeyCur] = loopKeyPre; // store the loop pair in a hash map
 }

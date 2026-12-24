@@ -7,6 +7,8 @@
 #include <gtsam/nonlinear/NonlinearFactorGraph.h>
 #include <gtsam/nonlinear/Values.h>
 
+#include "fast_lio_sam/core/optimization/loop_constraint.hpp"
+
 namespace fast_lio_sam {
 namespace core {
 
@@ -34,10 +36,8 @@ public:
     // Returns false and adds nothing without a keyframe or for invalid values.
     bool AddPosition(const Eigen::Vector3d &position, const Eigen::Vector3d &variances);
 
-    // Measured pose of keyframe to in the frame of keyframe from; one variance for all 6 axes.
-    // Returns false and adds nothing for unknown keyframes or invalid values; a variance of 0
-    // (ICP fitness 0) is invalid, it would make the loop a hard constraint.
-    bool AddLoop(int from, int to, const gtsam::Pose3 &rel, double variance);
+    // Returns false and adds nothing for unknown keyframes or an invalid loop
+    bool AddLoop(const LoopConstraint &loop);
 
     // Solves with the added factors. Returns true if a loop or position factor was among them:
     // then the poses of older keyframes have changed. Needs at least 1 keyframe.

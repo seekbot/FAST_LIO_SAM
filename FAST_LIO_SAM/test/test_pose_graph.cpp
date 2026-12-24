@@ -51,7 +51,7 @@ TEST(PoseGraph, LoopIsWeightedAgainstTheOdometry) {
     PoseGraph graph;
     DriveStraight(graph, 33);
     const double loop_variance = 0.0434502;
-    ASSERT_TRUE(graph.AddLoop(33, 0, OnLine(-32.7), loop_variance));
+    ASSERT_TRUE(graph.AddLoop({33, 0, OnLine(-32.7), loop_variance}));
     EXPECT_TRUE(graph.Optimize());      // no new keyframe, as before saving
 
     const double odom_variance = 33 * kOdomTransVariance;
@@ -71,7 +71,7 @@ TEST(PoseGraph, LoopIsThePoseOfToInTheFrameOfFrom) {
     graph.AddKeyframe(Pose3(), first);
     graph.AddKeyframe(first, second);
     graph.AddKeyframe(second, third);
-    ASSERT_TRUE(graph.AddLoop(2, 0, third.between(first), 1e-4));
+    ASSERT_TRUE(graph.AddLoop({2, 0, third.between(first), 1e-4}));
     EXPECT_TRUE(graph.Optimize());
     EXPECT_TRUE(graph.Pose(0).equals(first, 1e-9));
     EXPECT_TRUE(graph.Pose(1).equals(second, 1e-9));
@@ -105,7 +105,7 @@ TEST(PoseGraph, CovarianceBelongsToTheLastOptimisedKeyframe) {
     graph.AddKeyframe(OnLine(10), OnLine(11));
     EXPECT_EQ(graph.LatestCovariance(), after_10);
     ASSERT_TRUE(graph.AddPosition(Vector3d(11.0, 0.0, 0.0), Vector3d(1.0, 1.0, 1.0)));
-    ASSERT_TRUE(graph.AddLoop(11, 0, OnLine(-11.0), 0.05));
+    ASSERT_TRUE(graph.AddLoop({11, 0, OnLine(-11.0), 0.05}));
     EXPECT_EQ(graph.LatestCovariance(), after_10);
     EXPECT_EQ(graph.size(), 11);
 
@@ -125,11 +125,12 @@ TEST(PoseGraph, RefusedMeasurementsLeaveNoTrace) {
         EXPECT_FALSE(graph.AddPosition(Vector3d(kNan, 0.0, 0.0), one));
         EXPECT_FALSE(graph.AddPosition(one, Vector3d(1.0, kNan, 1.0)));
         EXPECT_FALSE(graph.AddPosition(one, Vector3d(1.0, 1.0, 0.0)));
-        EXPECT_FALSE(graph.AddLoop(i, i, OnLine(0.0), 0.05));
-        EXPECT_FALSE(graph.AddLoop(i, i + 1, OnLine(1.0), 0.05));
-        EXPECT_FALSE(graph.AddLoop(-1, i, OnLine(1.0), 0.05));
-        EXPECT_FALSE(graph.AddLoop(i, 0, OnLine(kNan), 0.05));
-        EXPECT_FALSE(graph.AddLoop(i, 0, OnLine(-i), 0.0));
+        EXPECT_FALSE(graph.AddLoop({i, i, OnLine(0.0), 0.05}));
+        EXPECT_FALSE(graph.AddLoop({i, i + 1, OnLine(1.0), 0.05}));
+        EXPECT_FALSE(graph.AddLoop({i + 1, i, OnLine(1.0), 0.05}));
+        EXPECT_FALSE(graph.AddLoop({-1, i, OnLine(1.0), 0.05}));
+        EXPECT_FALSE(graph.AddLoop({i, 0, OnLine(kNan), 0.05}));
+        EXPECT_FALSE(graph.AddLoop({i, 0, OnLine(-i), 0.0}));
         EXPECT_FALSE(graph.Optimize());
         EXPECT_FALSE(reference.Optimize());
     }
@@ -137,6 +138,20 @@ TEST(PoseGraph, RefusedMeasurementsLeaveNoTrace) {
         EXPECT_EQ(graph.Pose(i).matrix(), reference.Pose(i).matrix());
     }
     EXPECT_EQ(graph.LatestCovariance(), reference.LatestCovariance());
+}
+
+TEST(LoopConstraint, OneRuleForEveryValue) {
+    const double inf = std::numeric_limits<double>::infinity();
+    EXPECT_FALSE(IsValid(LoopConstraint()));
+    EXPECT_TRUE(IsValid({5, 0, OnLine(-5.0), 0.05}));
+    EXPECT_FALSE(IsValid({5, 5, OnLine(0.0), 0.05}));
+    EXPECT_FALSE(IsValid({-1, 0, OnLine(1.0), 0.05}));
+    EXPECT_FALSE(IsValid({5, -1, OnLine(1.0), 0.05}));
+    EXPECT_FALSE(IsValid({5, 0, OnLine(kNan), 0.05}));
+    for (const double variance : {0.0, -0.05, inf, -inf, kNan}) {
+        EXPECT_FALSE(IsValid({5, 0, OnLine(-5.0), variance})) << variance;
+    }
+    EXPECT_TRUE(IsValid({5, 0, OnLine(-5.0), 1e-11}));      // kept with its full weight
 }
 
 }  // namespace
