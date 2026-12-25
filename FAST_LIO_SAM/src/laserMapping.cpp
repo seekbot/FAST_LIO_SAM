@@ -58,6 +58,7 @@
 #include "fast_lio_sam/core/common/point_types.hpp"
 #include "fast_lio_sam/core/estimation/imu_processor.hpp"
 #include "fast_lio_sam/core/estimation/lio_frontend.hpp"
+#include "fast_lio_sam/core/io/map_saver.hpp"
 #include "fast_lio_sam/core/mapping/loop_closer.hpp"
 #include "fast_lio_sam/core/mapping/keyframe_store.hpp"
 #include "fast_lio_sam/core/optimization/pose_graph.hpp"
@@ -133,7 +134,6 @@ deque<fast_lio_sam::core::ImuSample> imu_buffer;
 
 PointCloudXYZI::Ptr feats_undistort(new PointCloudXYZI());
 
-pcl::VoxelGrid<PointType> downSizeFilterSurf; // used only by saveMapService
 pcl::VoxelGrid<PointType> downSizeFilterMap;  // unused
 
 V3D euler_cur;
@@ -1189,32 +1189,6 @@ void publish_gnss_path(const rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr p
     }
 }
 
-
-/* define the pose struct */
-struct pose
-{
-    Eigen::Vector3d  t ;
-    Eigen::Matrix3d  R;
-};
-
-bool CreateFile(std::ofstream& ofs, std::string file_path) {
-    ofs.open(file_path, std::ios::out);                          // std::ios::out overwrites the file
-    if(!ofs)
-    {
-        std::cout << "open csv file error " << std::endl;
-        return  false;
-    }
-    return true;
-}
-
-/* write2txt   format  KITTI*/
-void WriteText(std::ofstream& ofs, pose data){
-    ofs << std::fixed  <<  data.R(0,0)  << " " << data.R(0,1)   << " "<<   data.R(0,2)  << " "  <<    data.t[0]  <<  " "
-                                      <<  data.R(1,0)  << " "  << data.R(1,1)  <<" " <<   data.R(1,2)   << " "  <<   data.t[1]  <<  " "
-                                      <<  data.R(2,0)  << " "  << data.R(2,1)  <<" " <<   data.R(2,2)   << " "  <<   data.t[2]  <<  std::endl;
-
-}
-
 /**
  * Insert loops accepted after the last keyframe before saving: evaluate the last keyframe once,
  * optimise, correct the keyframe poses and the filter pose, rebuild the path and the ikd-Tree
@@ -1243,149 +1217,107 @@ void flushPendingLoops()
     correctPoses(); // path, ikd-Tree, "ISMA2 Update"; clears aLoopIsClosed
 }
 
-bool savePoseService(fast_lio_sam::srv::SavePose::Request& req,
-                     fast_lio_sam::srv::SavePose::Response& res)
-{
-    flushPendingLoops();
-    pose pose_gnss ;
-    pose pose_optimized ;
-    pose pose_without_optimized ;
-
-    std::ofstream  file_pose_gnss ;
-    std::ofstream  file_pose_optimized ;
-    std::ofstream  file_pose_without_optimized ;
-
-    string savePoseDirectory;
-    cout << "****************************************************" << endl;
-    cout << "Saving poses to pose files ..." << endl;
-    if(req.destination.empty()) savePoseDirectory = std::getenv("HOME") + savePCDDirectory;
-    else savePoseDirectory = std::getenv("HOME") + req.destination;
-    cout << "Save destination: " << savePoseDirectory << endl;
-
-    // create file 
-    CreateFile(file_pose_gnss, savePoseDirectory + "/gnss_pose.txt");
-    CreateFile(file_pose_optimized, savePoseDirectory + "/optimized_pose.txt");
-    CreateFile(file_pose_without_optimized, savePoseDirectory + "/without_optimized_pose.txt");
-
-    //  save optimize data
-    const fast_lio_sam::core::PoseCloud key_poses = keyframes.Snapshot().poses;
-    for (const PointTypePose &key_pose : key_poses) {
-        pose_optimized.t = Eigen::Vector3d(key_pose.x, key_pose.y, key_pose.z);
-        pose_optimized.R = Exp(double(key_pose.roll), double(key_pose.pitch), double(key_pose.yaw));
-        WriteText(file_pose_optimized, pose_optimized);
+// $HOME + destination, or $HOME + savePCDDirectory; throws std::invalid_argument without HOME
+string saveDir(const string &destination) {
+    const char *home = std::getenv("HOME");
+    if (home == nullptr)
+    {
+        throw std::invalid_argument("HOME is not set");
     }
-    cout << "Sucess global optimized  poses to pose files ..." << endl;
-
-    for(int i = 0; i  < fastlio_unoptimized_cloudKeyPoses6D->size(); i++){  
-        pose_without_optimized.t =  Eigen::Vector3d(fastlio_unoptimized_cloudKeyPoses6D->points[i].x, fastlio_unoptimized_cloudKeyPoses6D->points[i].y, fastlio_unoptimized_cloudKeyPoses6D->points[i].z  );
-        pose_without_optimized.R = Exp(double(fastlio_unoptimized_cloudKeyPoses6D->points[i].roll), double(fastlio_unoptimized_cloudKeyPoses6D->points[i].pitch), double(fastlio_unoptimized_cloudKeyPoses6D->points[i].yaw) );
-        WriteText(file_pose_without_optimized, pose_without_optimized);
-    }
-    cout << "Sucess unoptimized  poses to pose files ..." << endl;
-
-    for(int i = 0; i  < gnss_cloudKeyPoses6D->size(); i++){  
-        pose_gnss.t =  Eigen::Vector3d(gnss_cloudKeyPoses6D->points[i].x, gnss_cloudKeyPoses6D->points[i].y, gnss_cloudKeyPoses6D->points[i].z  );
-        pose_gnss.R = Exp(double(gnss_cloudKeyPoses6D->points[i].roll), double(gnss_cloudKeyPoses6D->points[i].pitch), double(gnss_cloudKeyPoses6D->points[i].yaw) );
-        WriteText(file_pose_gnss, pose_gnss);
-    }
-    cout << "Sucess gnss  poses to pose files ..." << endl;
-
-    file_pose_gnss.close();
-    file_pose_optimized.close();
-    file_pose_without_optimized.close();
-    return true  ;
+    return home + (destination.empty() ? savePCDDirectory : destination);
 }
 
 /**
- * Save the feature points of all keyframes
-*/
-bool saveMapService(fast_lio_sam::srv::SaveMap::Request& req,
-                    fast_lio_sam::srv::SaveMap::Response& res)
+ * Flush the pending loops, then copy everything a save needs; estimator thread only
+ */
+fast_lio_sam::core::MapSnapshot takeSnapshot()
 {
-      flushPendingLoops();
-      string saveMapDirectory;
-    
-      cout << "****************************************************" << endl;
-      cout << "Saving map to pcd files ..." << endl;
-      if(req.destination.empty()) saveMapDirectory = std::getenv("HOME") + savePCDDirectory;
-      else saveMapDirectory = std::getenv("HOME") + req.destination;
-      cout << "Save destination: " << saveMapDirectory << endl;
-      // this code is a trap!! commented out
-    //   int unused = system((std::string("exec rm -r ") + saveMapDirectory).c_str());
-    //   unused = system((std::string("mkdir -p ") + saveMapDirectory).c_str());
-      // save the past keyframe poses
-      const fast_lio_sam::core::KeyframeSnapshot saved = keyframes.Snapshot();
-      pcl::io::savePCDFileBinary(saveMapDirectory + "/trajectory.pcd",
-                                 *fast_lio_sam::core::Positions(saved.poses));  // keyframe positions
-      pcl::io::savePCDFileBinary(saveMapDirectory + "/transformations.pcd",
-                                 saved.poses);  // keyframe poses
-      // extract the corner and plane points of past keyframes
-    //   pcl::PointCloud<PointType>::Ptr globalCornerCloud(new pcl::PointCloud<PointType>());
-    //   pcl::PointCloud<PointType>::Ptr globalCornerCloudDS(new pcl::PointCloud<PointType>());
-      pcl::PointCloud<PointType>::Ptr globalSurfCloud(new pcl::PointCloud<PointType>());
-      pcl::PointCloud<PointType>::Ptr globalSurfCloudDS(new pcl::PointCloud<PointType>());
-      pcl::PointCloud<PointType>::Ptr globalMapCloud(new pcl::PointCloud<PointType>());
-
-      // clouds are in the lidar frame, poses are imu poses; the extrinsic connects them
-      for (size_t i = 0; i < saved.poses.size(); i++) {
-        *globalSurfCloud += *fast_lio_sam::core::TransformCloud(
-            *saved.clouds[i], saved.poses[i], currentExtrinsic(), numberOfCores);
-        cout << "\r" << std::flush << "Processing feature cloud " << i << " of "
-             << saved.poses.size() << " ...";
-      }
-
-      if(req.resolution != 0)
-      {
-        cout << "\n\nSave resolution: " << req.resolution << endl;
-
-        // downsampling
-        // downSizeFilterCorner.setInputCloud(globalCornerCloud);
-        // downSizeFilterCorner.setLeafSize(req.resolution, req.resolution, req.resolution);
-        // downSizeFilterCorner.filter(*globalCornerCloudDS);
-        // pcl::io::savePCDFileBinary(saveMapDirectory + "/CornerMap.pcd", *globalCornerCloudDS);
-        // downsampling
-        downSizeFilterSurf.setInputCloud(globalSurfCloud);
-        downSizeFilterSurf.setLeafSize(req.resolution, req.resolution, req.resolution);
-        downSizeFilterSurf.filter(*globalSurfCloudDS);
-        pcl::io::savePCDFileBinary(saveMapDirectory + "/SurfMap.pcd", *globalSurfCloudDS);
-      }
-      else
-      {
-        //   downSizeFilterCorner.setLeafSize(mappingCornerLeafSize, mappingCornerLeafSize, mappingCornerLeafSize);
-         downSizeFilterSurf.setInputCloud(globalSurfCloud);
-         downSizeFilterSurf.setLeafSize(mappingSurfLeafSize, mappingSurfLeafSize, mappingSurfLeafSize);
-         downSizeFilterSurf.filter(*globalSurfCloudDS);
-        // pcl::io::savePCDFileBinary(saveMapDirectory + "/CornerMap.pcd", *globalCornerCloud);       
-        // pcl::io::savePCDFileBinary(saveMapDirectory + "/SurfMap.pcd", *globalSurfCloud);           // dense point cloud map
-      }
-
-      // store together: feature points of all keyframes
-    //   *globalMapCloud += *globalCornerCloud;
-      *globalMapCloud += *globalSurfCloud;
-      pcl::io::savePCDFileBinary(saveMapDirectory + "/filterGlobalMap.pcd", *globalSurfCloudDS);       // filtered map
-      int ret = pcl::io::savePCDFileBinary(saveMapDirectory + "/GlobalMap.pcd", *globalMapCloud);       // dense map
-      res.success = ret == 0;
-
-      cout << "****************************************************" << endl;
-      cout << "Saving map to pcd files completed\n" << endl;
-
-      // visial optimize global map on viz
-    builtin_interfaces::msg::Time timeLaserInfoStamp = SecToStamp(lidar_end_time);
-    string odometryFrame = "camera_init";
-    publishCloud(pubOptimizedGlobalMap, globalSurfCloudDS, timeLaserInfoStamp, odometryFrame);
-
-      return true;
+    flushPendingLoops();
+    fast_lio_sam::core::MapSnapshot snapshot;
+    snapshot.keyframes = keyframes.Snapshot();
+    snapshot.keyframes.extrinsic = currentExtrinsic();
+    snapshot.front_end_poses = *fastlio_unoptimized_cloudKeyPoses6D;
+    snapshot.gnss_poses = *gnss_cloudKeyPoses6D;
+    return snapshot;
 }
 
-
-void saveMap()
+/**
+ * Save the trajectories; false, with the reason in the log, if that fails
+ */
+bool savePoseService(const fast_lio_sam::srv::SavePose::Request &req)
 {
-    fast_lio_sam::srv::SaveMap::Request  req;
-    fast_lio_sam::srv::SaveMap::Response res;
-    // save the feature points of all keyframes
-    if(!saveMapService(req, res)){
-        cout << "Fail to save map" << endl;
+    string dir;
+    try     // before the flush: a refused request changes nothing
+    {
+        dir = saveDir(req.destination);
     }
+    catch (const std::invalid_argument &error)
+    {
+        RCLCPP_ERROR(kLogger, "Poses not saved: %s", error.what());
+        return false;
+    }
+    const fast_lio_sam::core::MapSnapshot snapshot = takeSnapshot();
+    cout << "****************************************************" << endl;
+    cout << "Saving poses to pose file ..." << endl;
+    cout << "Save destination: " << dir << endl;
+    try
+    {
+        fast_lio_sam::core::SavePoses(dir, snapshot);
+    }
+    catch (const std::exception &error)
+    {
+        RCLCPP_ERROR(kLogger, "Poses not saved: %s", error.what());
+        return false;
+    }
+    cout << "Sucess global optimized  poses to pose files ..." << endl;
+    cout << "Sucess unoptimized  poses to pose files ..." << endl;
+    cout << "Sucess gnss  poses to pose files ..." << endl;
+    return true;
+}
+
+/**
+ * Save the keyframes and the map and publish the filtered map;
+ * false, with the reason in the log, if that fails
+ */
+bool saveMapService(const fast_lio_sam::srv::SaveMap::Request &req)
+{
+    fast_lio_sam::core::MapSaveParams params;
+    params.res = req.resolution;
+    params.voxel_size = mappingSurfLeafSize;
+    params.num_threads = numberOfCores;
+    string dir;
+    try     // before the flush: a refused request changes nothing
+    {
+        dir = saveDir(req.destination);
+        fast_lio_sam::core::SelectVoxelSize(params);
+    }
+    catch (const std::invalid_argument &error)
+    {
+        RCLCPP_ERROR(kLogger, "Map not saved: %s", error.what());
+        return false;
+    }
+    const fast_lio_sam::core::MapSnapshot snapshot = takeSnapshot();
+    cout << "****************************************************" << endl;
+    cout << "Saving map to pcd files ..." << endl;
+    cout << "Save destination: " << dir << endl;
+    if (params.res != 0)
+    {
+        cout << "Save resolution: " << params.res << endl;
+    }
+    pcl::PointCloud<PointType>::Ptr filtered;
+    try
+    {
+        filtered = fast_lio_sam::core::SaveMap(dir, snapshot, params);
+    }
+    catch (const std::exception &error)
+    {
+        RCLCPP_ERROR(kLogger, "Map not saved: %s", error.what());
+        return false;
+    }
+    cout << "****************************************************" << endl;
+    cout << "Saving map to pcd files completed\n" << endl;
+    publishCloud(pubOptimizedGlobalMap, filtered, SecToStamp(lidar_end_time), "camera_init");
+    return true;
 }
 
 /**
@@ -1668,14 +1600,14 @@ int main(int argc, char **argv)
     srvSaveMap  = node->create_service<fast_lio_sam::srv::SaveMap>(
         "/save_map", [](const std::shared_ptr<fast_lio_sam::srv::SaveMap::Request> req,
         std::shared_ptr<fast_lio_sam::srv::SaveMap::Response> res) {
-            saveMapService(*req, *res);
+            res->success = saveMapService(*req);
         });
 
     // savePose: advertises the trajectory save service
     srvSavePose  = node->create_service<fast_lio_sam::srv::SavePose>(
         "/save_pose" , [](const std::shared_ptr<fast_lio_sam::srv::SavePose::Request> req,
-        std::shared_ptr<fast_lio_sam::srv::SavePose::Response> res) {
-            savePoseService(*req, *res);
+        std::shared_ptr<fast_lio_sam::srv::SavePose::Response>) {
+            savePoseService(*req);      // success stays false, as upstream
         });
 
     tf_broadcaster = std::make_shared<tf2_ros::TransformBroadcaster>(node);
@@ -1797,7 +1729,6 @@ int main(int argc, char **argv)
                 publish_frame_body(pubLaserCloudFull_body);         // publish the cloud in the imu frame
 
 
-            // if(savePCD)  saveMap();
         }
 
         status = rclcpp::ok();
