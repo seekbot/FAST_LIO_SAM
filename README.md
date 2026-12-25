@@ -80,11 +80,10 @@ include/fast_lio_sam/core/        (.cpp mirrored in src/core/ where needed)
   mapping/
     local_map.hpp                 3.4     ikd-Tree and its map box
     keyframe_store.hpp            3.5     keyframes, cloud transform, submap
+    loop_closer.hpp               3.6     keyframe search, ICP, own worker
   optimization/
     pose_graph.hpp                3.5     iSAM2; odometry, loop and position factors
     loop_constraint.hpp           3.6     plain data, no PoseGraph or iSAM2 include
-  loop_closure/
-    loop_closer.hpp               3.6     keyframe search, ICP, own worker
   io/
     map_snapshot.hpp              3.7     immutable copy
     map_saver.hpp                 3.7
@@ -112,24 +111,22 @@ flowchart TD
   ros -. parameter structs only .-> estimation
   ros -. parameter structs only .-> mapping
   ros -. parameter structs only .-> optimization
-  ros -. parameter structs only .-> loop_closure
   runtime --> estimation
-  runtime --> loop_closure
   runtime --> optimization
   runtime --> mapping
   runtime --> io
   estimation --> mapping
-  loop_closure --> mapping
-  loop_closure -- LoopConstraint --> optimization
+  mapping -- LoopConstraint --> optimization
   preprocessing --> common
   mapping --> common
   optimization --> common
   io --> common
 ```
 
-`estimation`, `loop_closure`, `runtime` and `ros` also use `common`, which holds only data types needed by
-at least two subsystems. Each algorithm's parameter struct sits in its own header; `ros/parameters.hpp`
-declares the ROS parameters and fills the structs.
+`estimation`, `runtime` and `ros` also use `common`, which holds only data types needed by
+at least two subsystems. In `mapping/`, only `loop_closer` includes `optimization/`, and only its
+`loop_constraint.hpp`; `optimization/` never includes `mapping/`. Each algorithm's parameter struct sits
+in its own header; `ros/parameters.hpp` declares the ROS parameters and fills the structs.
 
 **Runtime data flow** (who passes data to whom; not the same as the includes):
 
@@ -184,7 +181,7 @@ versions together.
 | 14 | IMU processing in the ROS-free core (P0.5 3.3) | done: filter state and SO(3) functions moved to `core/estimation/` (from `use-ikfom.hpp`, `so3_math.h`; unused `StatesGroup`, `RotMtoEuler`, `skew_sym_mat` dropped); core `ImuProcessor` with known-motion unit tests, used by the node (`IMU_Processing.hpp` removed, D22); scans without new IMU samples skipped (D23); 3 of 3 replays IDENTICAL to `N_1` |
 | 15 | local map and LiDAR-inertial front end in the ROS-free core (P0.5 3.4) | done: timing log removed (D24); core `LocalMap`, point-to-plane functions and `LioFrontend` with unit tests, used by the node (D25–D28); unused map topics removed, map fallback values changed (D29); 3 of 3 replays: all estimator outputs IDENTICAL to `N_1` |
 | 16 | keyframes and pose graph in the ROS-free core (P0.5 3.5) | done: core `KeyframeStore` (consistent snapshots, immutable clouds) with cloud transform and submap building, core `PoseGraph` (iSAM2, same factors, weights and updates as before), both with unit tests and used by the node; invalid GNSS input and invalid loops refused (D30, D31); GNSS stays optional. 3 of 3 replays: all estimator outputs IDENTICAL to `N_1`. GNSS build: one synthetic drive with the code before and after gives the same factors and outputs |
-| 17 | loop closure in the ROS-free core (P0.5 3.6) | in progress: one `LoopConstraint` type (keyframe numbers, relative pose, variance) with one validity rule, used for the loop queue and by `PoseGraph`; pose-to-matrix conversions written out in `float` (PCL's use a `float` or `double` `sin`, depending on include order); replays: all estimator outputs IDENTICAL to `N_1` |
+| 17 | loop closure in the ROS-free core (P0.5 3.6) | in progress: one `LoopConstraint` type (keyframe numbers, relative pose, variance) with one validity rule, used for the loop queue and by `PoseGraph`; pose-to-matrix conversions written out in `float` (PCL's use a `float` or `double` `sin`, depending on include order); core `LoopCloser` (candidate search, ICP, loop queue, own worker) with unit tests, not used by the node yet; replays: all estimator outputs IDENTICAL to `N_1` |
 
 **Differences from `ros1-ref` so far:**
 

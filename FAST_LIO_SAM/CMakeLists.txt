@@ -86,6 +86,7 @@ add_library(fast_lio_sam_core STATIC
   src/core/estimation/point_to_plane.cpp
   src/core/mapping/local_map.cpp
   src/core/mapping/keyframe_store.cpp
+  src/core/mapping/loop_closer.cpp
   src/core/optimization/pose_graph.cpp
 )
 target_compile_options(fast_lio_sam_core PRIVATE -Wall -Wextra -Wpedantic)
@@ -94,6 +95,12 @@ target_compile_options(fast_lio_sam_core PRIVATE -Wall -Wextra -Wpedantic)
 set_source_files_properties(src/core/estimation/imu_processor.cpp
   PROPERTIES COMPILE_OPTIONS -Wno-maybe-uninitialized
 )
+
+# and so does Eigen's umeyama() in PCL's ICP
+set_source_files_properties(src/core/mapping/loop_closer.cpp
+  PROPERTIES COMPILE_OPTIONS -Wno-array-bounds
+)
+
 set_target_properties(fast_lio_sam_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_link_libraries(fast_lio_sam_core ikd_Tree gtsam)
 
@@ -161,6 +168,9 @@ if(BUILD_TESTING)
 
   ament_add_gtest(test_pose_graph test/test_pose_graph.cpp)
   target_link_libraries(test_pose_graph fast_lio_sam_core)
+
+  ament_add_gtest(test_loop_closer test/test_loop_closer.cpp)
+  target_link_libraries(test_loop_closer fast_lio_sam_core ${PCL_LIBRARIES})
 
   ament_add_gtest(test_lidar_conversion test/test_lidar_conversion.cpp)
   target_link_libraries(test_lidar_conversion fast_lio_sam_ros ${PCL_LIBRARIES})
