@@ -85,8 +85,7 @@ include/fast_lio_sam/core/        (.cpp mirrored in src/core/ where needed)
     pose_graph.hpp                3.5     iSAM2; odometry, loop and position factors
     loop_constraint.hpp           3.6     plain data, no PoseGraph or iSAM2 include
   io/
-    map_snapshot.hpp              3.7     immutable copy
-    map_saver.hpp                 3.7
+    map_saver.hpp                 3.7     MapSnapshot (immutable copy), SavePoses, SaveMap
   runtime/
     estimator.hpp                 3.8     single-writer facade
     measurement_buffer.hpp        3.9
@@ -120,7 +119,8 @@ flowchart TD
   preprocessing --> common
   mapping --> common
   optimization --> common
-  io --> common
+  io --> mapping
+  io -- so3_math --> estimation
 ```
 
 `estimation`, `runtime` and `ros` also use `common`, which holds only data types needed by
@@ -139,7 +139,7 @@ flowchart LR
   E -->|keyframes| K[LoopCloser worker]
   K -->|LoopConstraint| E
   R[save request] --> E
-  E -->|MapSnapshot| S["service thread: MapSaver"] --> F[(files)]
+  E -->|MapSnapshot| S["service thread: SavePoses, SaveMap"] --> F[(files)]
 ```
 
 - **Preprocessing runs in the LiDAR callback**, before buffering. The estimator receives filtered scans
@@ -182,6 +182,7 @@ versions together.
 | 15 | local map and LiDAR-inertial front end in the ROS-free core (P0.5 3.4) | done: timing log removed (D24); core `LocalMap`, point-to-plane functions and `LioFrontend` with unit tests, used by the node (D25–D28); unused map topics removed, map fallback values changed (D29); 3 of 3 replays: all estimator outputs IDENTICAL to `N_1` |
 | 16 | keyframes and pose graph in the ROS-free core (P0.5 3.5) | done: core `KeyframeStore` (consistent snapshots, immutable clouds) with cloud transform and submap building, core `PoseGraph` (iSAM2, same factors, weights and updates as before), both with unit tests and used by the node; invalid GNSS input and invalid loops refused (D30, D31); GNSS stays optional. 3 of 3 replays: all estimator outputs IDENTICAL to `N_1`. GNSS build: one synthetic drive with the code before and after gives the same factors and outputs |
 | 17 | loop closure in the ROS-free core (P0.5 3.6) | done: one `LoopConstraint` type (keyframe numbers, relative pose, variance) with one validity rule, used for the loop queue and by `PoseGraph`; pose-to-matrix conversions written out in `float` (PCL's use a `float` or `double` `sin`, depending on include order); core `LoopCloser` (candidate search, ICP, loop queue, own worker) with unit tests, used by the node, which only logs and publishes; unusable parameters refused (D32). 4 of 4 replays: all estimator outputs IDENTICAL to `N_1`. ThreadSanitizer, two replays, the second with a save that inserts a loop: 0 races between the estimator and the loop worker |
+| 18 | saving in the ROS-free core (P0.5 3.7) | in progress: core `MapSnapshot`, `SavePoses` and `SaveMap` with unit tests (invalid voxel sizes refused, failed writes reported), not used by the node yet |
 
 **Differences from `ros1-ref` so far:**
 

@@ -88,6 +88,7 @@ add_library(fast_lio_sam_core STATIC
   src/core/mapping/keyframe_store.cpp
   src/core/mapping/loop_closer.cpp
   src/core/optimization/pose_graph.cpp
+  src/core/io/map_saver.cpp
 )
 target_compile_options(fast_lio_sam_core PRIVATE -Wall -Wextra -Wpedantic)
 
@@ -171,6 +172,9 @@ if(BUILD_TESTING)
 
   ament_add_gtest(test_loop_closer test/test_loop_closer.cpp)
   target_link_libraries(test_loop_closer fast_lio_sam_core ${PCL_LIBRARIES})
+
+  ament_add_gtest(test_map_saver test/test_map_saver.cpp)
+  target_link_libraries(test_map_saver fast_lio_sam_core ${PCL_LIBRARIES})
 
   ament_add_gtest(test_lidar_conversion test/test_lidar_conversion.cpp)
   target_link_libraries(test_lidar_conversion fast_lio_sam_ros ${PCL_LIBRARIES})
