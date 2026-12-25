@@ -34,9 +34,7 @@
 // POSSIBILITY OF SUCH DAMAGE.
 #include <omp.h>
 #include <mutex>
-#include <atomic>
 #include <math.h>
-#include <thread>
 #include <fstream>
 #include <csignal>
 #include <unistd.h>
@@ -60,6 +58,7 @@
 #include "fast_lio_sam/core/common/point_types.hpp"
 #include "fast_lio_sam/core/estimation/imu_processor.hpp"
 #include "fast_lio_sam/core/estimation/lio_frontend.hpp"
+#include "fast_lio_sam/core/mapping/loop_closer.hpp"
 #include "fast_lio_sam/core/mapping/keyframe_store.hpp"
 #include "fast_lio_sam/core/optimization/pose_graph.hpp"
 #include "fast_lio_sam/ros/lidar_conversion.hpp"
@@ -80,7 +79,6 @@
 #include <pcl/kdtree/kdtree_flann.h>
 #include <pcl/common/common.h>
 #include <pcl/common/transforms.h>
-#include <pcl/registration/icp.h>
 #include <pcl/io/pcd_io.h>
 #include <pcl/filters/filter.h>
 #include <pcl/filters/crop_box.h>
@@ -162,7 +160,7 @@ std::unique_ptr<fast_lio_sam::core::LioFrontend> lio_frontend;          // creat
 
 /*back end*/
 fast_lio_sam::core::KeyframeStore keyframes;            // written by the main thread only
-fast_lio_sam::core::KeyframeSnapshot loop_keyframes;    // of the last loop detection (guarded by loopPassMtx)
+std::unique_ptr<fast_lio_sam::core::LoopCloser> loop_closer;   // created in main()
 pcl::PointCloud<PointTypePose>::Ptr fastlio_unoptimized_cloudKeyPoses6D(new pcl::PointCloud<PointTypePose>()); // fastlio poses before optimisation
 pcl::PointCloud<PointTypePose>::Ptr gnss_cloudKeyPoses6D(new pcl::PointCloud<PointTypePose>()); // gnss trajectory
 
@@ -179,14 +177,7 @@ int numberOfCores = 4;
 double mappingProcessInterval;
 
 /*loop clousre*/
-std::atomic<bool> startFlag(true);
-bool loopClosureEnableFlag;
-float loopClosureFrequency; // loop detection frequency
 int surroundingKeyframeSize;
-float historyKeyframeSearchRadius;   // loop detection kdtree search radius
-float historyKeyframeSearchTimeDiff; // time difference threshold between frames
-int historyKeyframeSearchNum;        // number of keyframes stitched into the loop submap
-float historyKeyframeFitnessScore;   // icp matching threshold
 bool potentialLoopFlag = false;
 
 rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr pubHistoryKeyFrames; // publishes the loop history keyframe submap
@@ -197,11 +188,7 @@ rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr pubCloudRegisteredRa
 rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr pubLoopConstraintEdge;
 
 bool aLoopIsClosed = false;     // older poses changed; path and ikd-Tree not rebuilt yet
-map<int, int> loopIndexContainer; // from new to old
-vector<fast_lio_sam::core::LoopConstraint> loopQueue;   // found, not yet in the graph (guarded by mtx)
 deque<std_msgs::msg::Float64MultiArray> loopInfoVec;
-double shared_lidar_end_time = 0.0;  // [s] latest synchronized scan end time, updated every scan (guarded by mtx)
-double copy_lidar_end_time = 0.0;    // [s] value taken together with loop_keyframes
 
 nav_msgs::msg::Path globalPath;
 
@@ -210,19 +197,15 @@ pcl::KdTreeFLANN<PointType>::Ptr kdtreeCornerFromMap(new pcl::KdTreeFLANN<PointT
 pcl::KdTreeFLANN<PointType>::Ptr kdtreeSurfFromMap(new pcl::KdTreeFLANN<PointType>());
 
 pcl::KdTreeFLANN<PointType>::Ptr kdtreeSurroundingKeyPoses(new pcl::KdTreeFLANN<PointType>());
-pcl::KdTreeFLANN<PointType>::Ptr kdtreeHistoryKeyPoses(new pcl::KdTreeFLANN<PointType>());
 
 // downsampling
 pcl::VoxelGrid<PointType> downSizeFilterCorner;
 // pcl::VoxelGrid<PointType> downSizeFilterSurf;
-pcl::VoxelGrid<PointType> downSizeFilterICP;
 pcl::VoxelGrid<PointType> downSizeFilterSurroundingKeyPoses; // for surrounding key poses of scan-to-map optimization
 
 float transformTobeMapped[6]; // current frame pose (world frame)
 
-std::mutex mtx;
 std::mutex mtxLoopInfo;
-std::mutex loopPassMtx;  // one loop-detection pass at a time: loop thread or save flush
 
 // Surrounding map
 float surroundingkeyframeAddingDistThreshold;  // distance threshold for a new keyframe
@@ -305,27 +288,10 @@ void updatePath(const PointTypePose &pose_in)
 /**
  * Pose format conversion
  */
-gtsam::Pose3 pclPointTogtsamPose3(PointTypePose thisPoint)
-{
-    return gtsam::Pose3(gtsam::Rot3::RzRyRx(double(thisPoint.roll), double(thisPoint.pitch), double(thisPoint.yaw)),
-                        gtsam::Point3(double(thisPoint.x), double(thisPoint.y), double(thisPoint.z)));
-}
-
-/**
- * Pose format conversion
- */
 gtsam::Pose3 trans2gtsamPose(float transformIn[])
 {
     return gtsam::Pose3(gtsam::Rot3::RzRyRx(transformIn[0], transformIn[1], transformIn[2]),
                         gtsam::Point3(transformIn[3], transformIn[4], transformIn[5]));
-}
-
-/**
- * Pose transform in Eigen format
- */
-Eigen::Affine3f pclPointToAffine3f(PointTypePose thisPoint)
-{
-    return pcl::getTransformation(thisPoint.x, thisPoint.y, thisPoint.z, thisPoint.roll, thisPoint.pitch, thisPoint.yaw);
 }
 
 /**
@@ -348,7 +314,7 @@ PointTypePose trans2PointTypePose(float transformIn[])
  */
 sensor_msgs::msg::PointCloud2 publishCloud(
     const rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr &thisPub,
-    pcl::PointCloud<PointType>::Ptr thisCloud,
+    pcl::PointCloud<PointType>::ConstPtr thisCloud,
     builtin_interfaces::msg::Time thisStamp, std::string thisFrame)
 {
     sensor_msgs::msg::PointCloud2 tempCloud;
@@ -382,7 +348,6 @@ float pointDistance(PointType p1, PointType p2)
 void allocateMemory()
 {
     kdtreeSurroundingKeyPoses.reset(new pcl::KdTreeFLANN<PointType>());
-    kdtreeHistoryKeyPoses.reset(new pcl::KdTreeFLANN<PointType>());
 
     kdtreeCornerFromMap.reset(new pcl::KdTreeFLANN<PointType>());
     kdtreeSurfFromMap.reset(new pcl::KdTreeFLANN<PointType>());
@@ -425,14 +390,15 @@ void getCurPose(state_ikfom cur_state)
 }
 
 /**
- * Show loop edges in rviz
+ * Show the loops found so far in rviz; they enter the graph with the next keyframe,
+ * or before saving (flushPendingLoops)
  */
-void visualizeLoopClosure()
+void visualizeLoopClosure(const fast_lio_sam::core::LoopPass &pass)
 {
-    builtin_interfaces::msg::Time timeLaserInfoStamp = SecToStamp(copy_lidar_end_time); // timestamp
+    builtin_interfaces::msg::Time timeLaserInfoStamp = SecToStamp(pass.scan_time); // timestamp
     string odometryFrame = "camera_init";
 
-    if (loopIndexContainer.empty())
+    if (pass.loops.empty())
         return;
 
     visualization_msgs::msg::MarkerArray markerArray;
@@ -468,19 +434,18 @@ void visualizeLoopClosure()
     markerEdge.color.a = 1;
 
     // iterate over the loops
-    for (auto it = loopIndexContainer.begin(); it != loopIndexContainer.end(); ++it)
+    const fast_lio_sam::core::PoseCloud &poses = pass.keyframes.poses;
+    for (const auto &[key_cur, key_pre] : pass.loops)
     {
-        int key_cur = it->first;
-        int key_pre = it->second;
         geometry_msgs::msg::Point p;
-        p.x = loop_keyframes.poses[key_cur].x;
-        p.y = loop_keyframes.poses[key_cur].y;
-        p.z = loop_keyframes.poses[key_cur].z;
+        p.x = poses[key_cur].x;
+        p.y = poses[key_cur].y;
+        p.z = poses[key_cur].z;
         markerNode.points.push_back(p);
         markerEdge.points.push_back(p);
-        p.x = loop_keyframes.poses[key_pre].x;
-        p.y = loop_keyframes.poses[key_pre].y;
-        p.z = loop_keyframes.poses[key_pre].z;
+        p.x = poses[key_pre].x;
+        p.y = poses[key_pre].y;
+        p.z = poses[key_pre].z;
         markerNode.points.push_back(p);
         markerEdge.points.push_back(p);
     }
@@ -490,6 +455,47 @@ void visualizeLoopClosure()
     pubLoopConstraintEdge->publish(markerArray);
 }
 
+// Called by the loop closer on the thread that runs the pass: log, loop clouds, and loop edges
+void onLoopEvent(const fast_lio_sam::core::LoopEvent event, const fast_lio_sam::core::LoopPass &pass)
+{
+    if (event == fast_lio_sam::core::LoopEvent::kCandidate)
+    {
+        RCLCPP_INFO(kLogger, "Find loop clousre frame ");
+        return;
+    }
+    if (event == fast_lio_sam::core::LoopEvent::kPassDone)
+    {
+        visualizeLoopClosure(pass);
+        return;
+    }
+
+    // ICP is done
+    const builtin_interfaces::msg::Time stamp = SecToStamp(pass.scan_time);
+    if (pubHistoryKeyFrames->get_subscription_count() != 0)
+    {
+        publishCloud(pubHistoryKeyFrames, pass.target, stamp, "camera_init");
+    }
+    if (!pass.matched)
+    {
+        return;
+    }
+    std::cout << "icp  success  " << std::endl;
+    if (pubIcpKeyFrames->get_subscription_count() != 0)
+    {
+        pcl::PointCloud<PointType>::Ptr closed_cloud(new pcl::PointCloud<PointType>());
+        pcl::transformPointCloud(*pass.source, *closed_cloud, pass.correction);
+        publishCloud(pubIcpKeyFrames, closed_cloud, stamp, "camera_init");
+    }
+    if (!IsValid(pass.loop))
+    {
+        RCLCPP_WARN_THROTTLE(kLogger, warn_clock, kWarnPeriodMs,
+                             "Loop %d-%d refused: ICP fitness %g or relative pose invalid",
+                             pass.loop.from, pass.loop.to, pass.loop.var);
+        return;
+    }
+    std::cout << "loopNoiseQueue   =   " << pass.loop.var << std::endl;
+}
+
 /**
  * Add the current pose to the graph as the next keyframe, connected to the last one
  */
@@ -497,21 +503,15 @@ void addOdomFactor()
 {
     const gtsam::Pose3 current = trans2gtsamPose(transformTobeMapped);
     const gtsam::Pose3 previous =
-        keyframes.empty() ? current : pclPointTogtsamPose3(keyframes.last());
+        keyframes.empty() ? current : fast_lio_sam::core::ToPose3(keyframes.last());
     pose_graph.AddKeyframe(previous, current);
 }
 
 /**
- * Add the queued loop factors to the graph; returns true if at least one was accepted
+ * Add the loops to the graph; returns true if at least one was accepted
  */
-bool addLoopFactor()
+bool addLoopFactor(const vector<fast_lio_sam::core::LoopConstraint> &loops)
 {
-    // take all queued loops at once (the loop thread appends under mtx)
-    vector<fast_lio_sam::core::LoopConstraint> loops;
-    {
-        std::lock_guard<std::mutex> lock(mtx);
-        loops.swap(loopQueue);
-    }
     bool accepted = false;
     for (const fast_lio_sam::core::LoopConstraint &loop : loops)
     {
@@ -638,7 +638,7 @@ void saveKeyFramesAndFactor()
     // GPS factor (UTM -> WGS84)
     addGPSFactor();
     // loop factor (rs-loop-detect), detection based on Euclidean distance
-    addLoopFactor();
+    addLoopFactor(loop_closer->TakeLoops());
     // run the optimisation; true if the poses of older keyframes changed
     aLoopIsClosed = pose_graph.Optimize();
 
@@ -729,201 +729,6 @@ void correctPoses()
         recontructIKdTree();
         RCLCPP_INFO(kLogger, "ISMA2 Update");
         aLoopIsClosed = false;
-    }
-}
-
-// three key points of loop detection
-// 1. set a minimum time difference; frames too close are pointless
-// 2. limit the loop frequency to avoid frequent detection; wait after each detection
-// 3. recompute the waiting time from the current minimum distance
-bool detectLoopClosureDistance(int *latestID, int *closestID)
-{
-    // current keyframe
-    const pcl::PointCloud<PointType>::Ptr positions =
-        fast_lio_sam::core::Positions(loop_keyframes.poses);
-    int loopKeyCur = positions->size() - 1;     // current keyframe index
-    int loopKeyPre = -1;
-
-    // current frame already has a loop correspondence: do not add another
-    auto it = loopIndexContainer.find(loopKeyCur);
-    if (it != loopIndexContainer.end())
-        return false;
-    // find the past keyframes closest to the current keyframe
-    std::vector<int> pointSearchIndLoop;                        // candidate keyframe indices
-    std::vector<float> pointSearchSqDisLoop;                    // candidate keyframe distances
-    kdtreeHistoryKeyPoses->setInputCloud(positions);            // build a kdtree over past frames
-    kdtreeHistoryKeyPoses->radiusSearch(positions->back(),
-                                        historyKeyframeSearchRadius,
-                                        pointSearchIndLoop,
-                                        pointSearchSqDisLoop, 0);
-    // among the candidates, take a frame far enough away in time as the match candidate
-    for (int i = 0; i < (int)pointSearchIndLoop.size(); ++i)
-    {
-        int id = pointSearchIndLoop[i];
-        if (abs(loop_keyframes.poses[id].time - copy_lidar_end_time) > historyKeyframeSearchTimeDiff)
-        {
-            loopKeyPre = id;
-            break;
-        }
-    }
-    if (loopKeyPre == -1 || loopKeyCur == loopKeyPre)
-        return false;
-    *latestID = loopKeyCur;
-    *closestID = loopKeyPre;
-
-    RCLCPP_INFO(kLogger, "Find loop clousre frame ");
-    return true;
-}
-
-/**
- * Extract the feature clouds of the keyframes around keyframe key, downsampled
- */
-void loopFindNearKeyframes(pcl::PointCloud<PointType>::Ptr &nearKeyframes, const int &key, const int &searchNum)
-{
-    // extract the feature clouds of the keyframes around keyframe key
-    nearKeyframes->clear();
-    int cloudSize = loop_keyframes.poses.size();
-    for (int i = -searchNum; i <= searchNum; ++i)
-    {
-        int keyNear = key + i;
-        if (keyNear < 0 || keyNear >= cloudSize)
-            continue;
-
-        *nearKeyframes += *fast_lio_sam::core::TransformCloud(
-            *loop_keyframes.clouds[keyNear], loop_keyframes.poses[keyNear],
-            loop_keyframes.extrinsic, numberOfCores);
-    }
-
-    if (nearKeyframes->empty())
-        return;
-
-    // downsampling
-    pcl::PointCloud<PointType>::Ptr cloud_temp(new pcl::PointCloud<PointType>());
-    downSizeFilterICP.setInputCloud(nearKeyframes);
-    downSizeFilterICP.filter(*cloud_temp);
-    *nearKeyframes = *cloud_temp;
-}
-
-void performLoopClosure()
-{
-    string odometryFrame = "camera_init";
-
-    // consistent snapshot: keyframe poses and clouds, scan time and extrinsic, taken together
-    {
-        std::lock_guard<std::mutex> lock(mtx);
-        if (keyframes.empty())
-        {
-            return;     // no keyframe published yet, so no extrinsic either
-        }
-        loop_keyframes = keyframes.Snapshot();  // lock order: mtx, then the store
-        copy_lidar_end_time = shared_lidar_end_time;
-    }
-    builtin_interfaces::msg::Time timeLaserInfoStamp = SecToStamp(copy_lidar_end_time); // timestamp
-
-    // current keyframe index, candidate loop match index
-    int loopKeyCur;
-    int loopKeyPre;
-    // find the past keyframes closest to the current keyframe and pick one far enough away in time as the loop candidate
-    if (detectLoopClosureDistance(&loopKeyCur, &loopKeyPre) == false)
-    {
-        return;
-    }
-
-    // extract
-    pcl::PointCloud<PointType>::Ptr cureKeyframeCloud(new pcl::PointCloud<PointType>()); //  cue keyframe
-    pcl::PointCloud<PointType>::Ptr prevKeyframeCloud(new pcl::PointCloud<PointType>()); //   history keyframe submap
-    {
-        // extract the current keyframe's feature points, downsampled
-        loopFindNearKeyframes(cureKeyframeCloud, loopKeyCur, 0); // transform the cur keyframe into the world frame
-        // extract the feature clouds of the keyframes around the loop match, downsampled
-        loopFindNearKeyframes(prevKeyframeCloud, loopKeyPre, historyKeyframeSearchNum); // stitch historyKeyframeSearchNum keyframes into the submap
-        // too few feature points: return
-        // if (cureKeyframeCloud->size() < 300 || prevKeyframeCloud->size() < 1000)
-        //     return;
-        // publish the local map of the loop match keyframe
-        if (pubHistoryKeyFrames->get_subscription_count() != 0)
-            publishCloud(pubHistoryKeyFrames, prevKeyframeCloud, timeLaserInfoStamp, odometryFrame);
-    }
-
-    // ICP Settings
-    pcl::IterativeClosestPoint<PointType, PointType> icp;
-    icp.setMaxCorrespondenceDistance(150); // giseop , use a value can cover 2*historyKeyframeSearchNum range in meter
-    icp.setMaximumIterations(100);
-    icp.setTransformationEpsilon(1e-6);
-    icp.setEuclideanFitnessEpsilon(1e-6);
-    icp.setRANSACIterations(0);
-
-    // scan-to-map with icp
-    icp.setInputSource(cureKeyframeCloud);
-    icp.setInputTarget(prevKeyframeCloud);
-    pcl::PointCloud<PointType>::Ptr unused_result(new pcl::PointCloud<PointType>());
-    icp.align(*unused_result);
-
-    // not converged, or match not good enough
-    if (icp.hasConverged() == false || icp.getFitnessScore() > historyKeyframeFitnessScore)
-        return;
-
-    std::cout << "icp  success  " << std::endl;
-
-    // publish the current keyframe's feature cloud after the loop-corrected transform
-    if (pubIcpKeyFrames->get_subscription_count() != 0)
-    {
-        pcl::PointCloud<PointType>::Ptr closed_cloud(new pcl::PointCloud<PointType>());
-        pcl::transformPointCloud(*cureKeyframeCloud, *closed_cloud, icp.getFinalTransformation());
-        publishCloud(pubIcpKeyFrames, closed_cloud, timeLaserInfoStamp, odometryFrame);
-    }
-
-    // relative pose between the current keyframe and the loop keyframe from the loop optimisation
-    float x, y, z, roll, pitch, yaw;
-    Eigen::Affine3f correctionLidarFrame;
-    correctionLidarFrame = icp.getFinalTransformation();
-
-    // current frame pose before loop correction
-    Eigen::Affine3f tWrong = pclPointToAffine3f(loop_keyframes.poses[loopKeyCur]);
-    // current frame pose after loop correction
-    Eigen::Affine3f tCorrect = correctionLidarFrame * tWrong;
-    pcl::getTranslationAndEulerAngles(tCorrect, x, y, z, roll, pitch, yaw); // pose of the previous frame relative to the current frame
-    gtsam::Pose3 poseFrom = gtsam::Pose3(gtsam::Rot3::RzRyRx(roll, pitch, yaw), gtsam::Point3(x, y, z));
-    // pose of the loop match frame
-    gtsam::Pose3 poseTo = pclPointTogtsamPose3(loop_keyframes.poses[loopKeyPre]);
-    const float fitness = icp.getFitnessScore();    // [m^2] used as the variance of the loop
-    const fast_lio_sam::core::LoopConstraint loop{loopKeyCur, loopKeyPre,
-                                                  poseFrom.between(poseTo), fitness};
-    // refused before the loop is recorded anywhere
-    if (!IsValid(loop))
-    {
-        RCLCPP_WARN_THROTTLE(kLogger, warn_clock, kWarnPeriodMs,
-                             "Loop %d-%d refused: ICP fitness %g or relative pose invalid",
-                             loopKeyCur, loopKeyPre, fitness);
-        return;
-    }
-    std::cout << "loopNoiseQueue   =   " << fitness << std::endl;
-
-    // data needed to add the loop factor
-    {
-        std::lock_guard<std::mutex> lock(mtx);
-        loopQueue.push_back(loop);
-    }
-
-    loopIndexContainer[loopKeyCur] = loopKeyPre; // store the loop pair in a hash map
-}
-
-// loop detection thread
-void loopClosureThread()
-{
-    if (loopClosureEnableFlag == false)
-    {
-        std::cout << "loopClosureEnableFlag   ==  false " << endl;
-        return;
-    }
-
-    rclcpp::WallRate rate(loopClosureFrequency); // loop frequency
-    while (rclcpp::ok() && startFlag)
-    {
-        rate.sleep();
-        std::lock_guard<std::mutex> pass(loopPassMtx);  // a save flush waits for this pass
-        performLoopClosure();   // loop detection
-        visualizeLoopClosure(); // show loop edges in rviz
     }
 }
 
@@ -1416,12 +1221,10 @@ void WriteText(std::ofstream& ofs, pose data){
  */
 void flushPendingLoops()
 {
-    std::lock_guard<std::mutex> pass(loopPassMtx);  // lock order: loopPassMtx, then mtx
-    if (loopClosureEnableFlag)
-    {
-        performLoopClosure();   // last keyframe, if the loop thread has not evaluated it yet
-    }
-    if (!addLoopFactor())
+    // no pass of the loop thread until the end of this function,
+    // also not during optimisation, pose correction and map rebuild
+    const std::unique_lock<std::mutex> paused = loop_closer->Pause();
+    if (!addLoopFactor(loop_closer->Flush(paused)))
     {
         return;     // no loop accepted: estimator unchanged
     }
@@ -1728,13 +1531,32 @@ int main(int argc, char **argv)
     GetParam<float>(node, "surroundingKeyframeSearchRadius", surroundingKeyframeSearchRadius, 50.0);
 
     // loop clousre
-    GetParam<bool>(node, "loopClosureEnableFlag", loopClosureEnableFlag, false);
-    GetParam<float>(node, "loopClosureFrequency", loopClosureFrequency, 1.0);
+    fast_lio_sam::core::LoopCloserParams loop_params;
+    GetParam<bool>(node, "loopClosureEnableFlag", loop_params.enabled, false);
+    GetParam<float>(node, "loopClosureFrequency", loop_params.freq, 1.0);
     GetParam<int>(node, "surroundingKeyframeSize", surroundingKeyframeSize, 50);
-    GetParam<float>(node, "historyKeyframeSearchRadius", historyKeyframeSearchRadius, 10.0);
-    GetParam<float>(node, "historyKeyframeSearchTimeDiff", historyKeyframeSearchTimeDiff, 30.0);
-    GetParam<int>(node, "historyKeyframeSearchNum", historyKeyframeSearchNum, 25);
-    GetParam<float>(node, "historyKeyframeFitnessScore", historyKeyframeFitnessScore, 0.3);
+    GetParam<float>(node, "historyKeyframeSearchRadius", loop_params.search_radius, 10.0);
+    GetParam<float>(node, "historyKeyframeSearchTimeDiff", loop_params.min_time_diff, 30.0);
+    GetParam<int>(node, "historyKeyframeSearchNum", loop_params.search_num, 25);
+    GetParam<float>(node, "historyKeyframeFitnessScore", loop_params.max_fitness, 0.3);
+    loop_params.voxel_size = mappingSurfLeafSize;
+    loop_params.num_threads = numberOfCores;
+    if (!loop_params.enabled)
+    {
+        std::cout << "loopClosureEnableFlag   ==  false " << endl;
+    }
+    try
+    {
+        loop_closer = std::make_unique<fast_lio_sam::core::LoopCloser>(loop_params,
+                                                                       keyframes,
+                                                                       onLoopEvent);
+    }
+    catch (const std::invalid_argument &error)
+    {
+        RCLCPP_FATAL(kLogger, "%s", error.what());
+        rclcpp::shutdown();
+        return 1;
+    }
 
     // gnss
     GetParam<string>(node, "common.gnss_topic", gnss_topic,"/gps/fix");
@@ -1760,7 +1582,6 @@ int main(int argc, char **argv)
 
     downSizeFilterCorner.setLeafSize(mappingCornerLeafSize, mappingCornerLeafSize, mappingCornerLeafSize);
     // downSizeFilterSurf.setLeafSize(mappingSurfLeafSize, mappingSurfLeafSize, mappingSurfLeafSize);
-    downSizeFilterICP.setLeafSize(mappingSurfLeafSize, mappingSurfLeafSize, mappingSurfLeafSize);
     downSizeFilterSurroundingKeyPoses.setLeafSize(surroundingKeyframeDensity, surroundingKeyframeDensity, surroundingKeyframeDensity); // for surrounding key poses of scan-to-map optimization
 
     path.header.stamp = node->now();
@@ -1860,7 +1681,7 @@ int main(int argc, char **argv)
     tf_broadcaster = std::make_shared<tf2_ros::TransformBroadcaster>(node);
 
     // loop detection thread
-    std::thread loopthread(&loopClosureThread);
+    loop_closer->Start();
 
     //------------------------------------------------------------------------------------------------------
     signal(SIGINT, SigHandle);
@@ -1877,10 +1698,7 @@ int main(int argc, char **argv)
         /// in Measure, store the current lidar data and the imu data within its scan time
         if (sync_packages(Measures))
         {
-            {
-                std::lock_guard<std::mutex> lock(mtx);  // scan time for the loop thread
-                shared_lidar_end_time = lidar_end_time;
-            }
+            loop_closer->SetScanTime(lidar_end_time);
             // first lidar frame
             if (flg_first_scan)
             {
@@ -2000,8 +1818,7 @@ int main(int argc, char **argv)
 
     fout_pre.close();
 
-    startFlag = false;
-    loopthread.join(); // detach the thread
+    loop_closer.reset();    // stops the worker before the publishers it uses are released
 
     // release the global ROS handles before shutdown (they would outlive main otherwise)
     pubHistoryKeyFrames.reset();
