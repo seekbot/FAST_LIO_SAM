@@ -16,6 +16,12 @@ struct ImuSample {
     Eigen::Vector3d gyro = Eigen::Vector3d::Zero(); // [rad/s] IMU frame
 };
 
+struct GnssMeasurement {
+    double time{0.0};                               // [s]
+    Eigen::Vector3d pos = Eigen::Vector3d::Zero();  // [m] map frame
+    Eigen::Vector3d vars = Eigen::Vector3d::Zero(); // [m^2]
+};
+
 // One scan & the IMU samples since the previous one, in time order, none after the scan end
 struct MeasureGroup {
     double lidar_beg_time{0.0};     // [s]

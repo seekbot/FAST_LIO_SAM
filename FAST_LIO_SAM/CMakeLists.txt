@@ -90,6 +90,7 @@ add_library(fast_lio_sam_core STATIC
   src/core/optimization/pose_graph.cpp
   src/core/io/map_saver.cpp
   src/core/runtime/estimator.cpp
+  src/core/runtime/measurement_buffer.cpp
 )
 target_compile_options(fast_lio_sam_core PRIVATE -Wall -Wextra -Wpedantic)
 
@@ -179,6 +180,9 @@ if(BUILD_TESTING)
 
   ament_add_gtest(test_estimator test/test_estimator.cpp)
   target_link_libraries(test_estimator fast_lio_sam_core ${PCL_LIBRARIES})
+
+  ament_add_gtest(test_measurement_buffer test/test_measurement_buffer.cpp)
+  target_link_libraries(test_measurement_buffer fast_lio_sam_core ${PCL_LIBRARIES})
 
   ament_add_gtest(test_lidar_conversion test/test_lidar_conversion.cpp)
   target_link_libraries(test_lidar_conversion fast_lio_sam_ros ${PCL_LIBRARIES})

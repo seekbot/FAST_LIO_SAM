@@ -88,13 +88,12 @@ include/fast_lio_sam/core/        (.cpp mirrored in src/core/ where needed)
     map_saver.hpp                 3.7     MapSnapshot (immutable copy), SavePoses, SaveMap
   runtime/
     estimator.hpp                 3.8     single-writer facade
-    measurement_buffer.hpp        3.9
-    estimator_worker.hpp          3.9
-    save_request.hpp              3.9
+    measurement_buffer.hpp        3.9     scans, IMU samples and GNSS positions until a scan is complete
+    estimator_worker.hpp          3.9     owns the estimator and its thread; save requests
 include/fast_lio_sam/ros/         (mirrored in src/ros/)
   lidar_conversion.hpp            3.2.4
   message_conversion.hpp          3.3     IMU messages, time stamps
-  laser_mapping_node.hpp          3.9     component, TF, callbacks, publishers
+  laser_mapping_node.hpp          3.10    TF, callbacks, publishers; component in 3.11
   parameters.hpp                  3.10    ROS declaration of the core parameter structs
 test/                             one test_<name>.cpp per tested file
 third_party/                      IKFoM_toolkit, ikd-Tree (unmodified)
@@ -184,6 +183,7 @@ versions together.
 | 17 | loop closure in the ROS-free core (P0.5 3.6) | done: one `LoopConstraint` type (keyframe numbers, relative pose, variance) with one validity rule, used for the loop queue and by `PoseGraph`; pose-to-matrix conversions written out in `float` (PCL's use a `float` or `double` `sin`, depending on include order); core `LoopCloser` (candidate search, ICP, loop queue, own worker) with unit tests, used by the node, which only logs and publishes; unusable parameters refused (D32). 4 of 4 replays: all estimator outputs IDENTICAL to `N_1`. ThreadSanitizer, two replays, the second with a save that inserts a loop: 0 races between the estimator and the loop worker |
 | 18 | saving in the ROS-free core (P0.5 3.7) | done: a save flushes pending loops, copies what it needs (`MapSnapshot`) and writes the files from the copy (core `SavePoses`, `SaveMap`, with unit tests). Still on the estimator thread until 3.9. Unusable requests refused, failed writes reported (D33, D34). 4 of 4 replays: all estimator outputs and saved files IDENTICAL to `N_1` |
 | 19 | estimator in the ROS-free core (P0.5 3.8) | done: core `Estimator` owns filter, local map, keyframes, pose graph and loop closer, with unit tests; the node calls it from the main thread, once to process a scan and once to add it to the map. 4 of 4 replays: all estimator outputs and saved files IDENTICAL to `N_1`; one GNSS drive equal to the one of 3.5 |
+| 20 | estimator thread (P0.5 3.9) | in progress: core `MeasurementBuffer` (scans, IMU samples and GNSS positions until a scan is complete) with unit tests, not used by the node yet |
 
 **Differences from `ros1-ref` so far:**
 
@@ -308,9 +308,9 @@ intensities are not checked; validating them against real drivers is a future co
   from before (E1); the covariance is filled in after publishing, so each message carries the one of the scan
   before (E2). Both are planned for the live integration step.
 - ThreadSanitizer (P0.5 3.8, one replay with a save): 0 races between estimator and loop worker. It reports many
-  between the calling thread and TBB workers inside GTSAM's iSAM2 update. The same kinds appear with `PoseGraph`
-  alone, and with a correct handover through `tbb::task_group`, because the TBB library is not instrumented. This
-  supports false positives but does not prove that GTSAM is free of races.
+  between the calling thread and TBB workers inside GTSAM's iSAM2 update. Both patterns were reproduced without the
+  ROS node and the loop worker. Incomplete visibility of TBB's synchronisation (the library is not instrumented)
+  is a plausible explanation; the individual reports remain unresolved.
 - `without_optimized_pose.txt` is not a FAST-LIO2-only trajectory, despite its name: it holds every 10th filter
   pose after the graph correction, and the filter continues from each corrected pose. An independent baseline
   needs a separate run without graph feedback.

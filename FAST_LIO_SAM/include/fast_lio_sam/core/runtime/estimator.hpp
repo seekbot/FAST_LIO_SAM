@@ -38,12 +38,6 @@ struct EstimatorParams {
     bool keep_front_end_poses{true};    // for saving
 };
 
-struct GnssMeasurement {
-    double time{0.0};                                   // [s]
-    Eigen::Vector3d pos = Eigen::Vector3d::Zero();      // [m] map frame
-    Eigen::Vector3d vars = Eigen::Vector3d::Zero();     // [m^2]
-};
-
 // What the back end did, for the log
 struct GraphUpdate {
     struct Rebuild {
