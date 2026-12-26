@@ -56,12 +56,9 @@
 #include <geometry_msgs/msg/vector3.hpp>
 #include "common_lib.h"
 #include "fast_lio_sam/core/common/point_types.hpp"
-#include "fast_lio_sam/core/estimation/imu_processor.hpp"
-#include "fast_lio_sam/core/estimation/lio_frontend.hpp"
 #include "fast_lio_sam/core/io/map_saver.hpp"
 #include "fast_lio_sam/core/mapping/loop_closer.hpp"
-#include "fast_lio_sam/core/mapping/keyframe_store.hpp"
-#include "fast_lio_sam/core/optimization/pose_graph.hpp"
+#include "fast_lio_sam/core/runtime/estimator.hpp"
 #include "fast_lio_sam/ros/lidar_conversion.hpp"
 #include "fast_lio_sam/ros/message_conversion.hpp"
 
@@ -106,7 +103,6 @@
 
 // using namespace gtsam;
 
-#define INIT_TIME (0.1)
 #define PUBFRAME_PERIOD (20)
 
 bool pcd_save_en = false, time_sync_en = false, extrinsic_est_en = true, path_en = true;
@@ -123,7 +119,7 @@ double gyr_cov = 0.1, acc_cov = 0.1, b_gyr_cov = 0.0001, b_acc_cov = 0.0001;
 double filter_size_corner_min = 0, filter_size_surf_min = 0, filter_size_map_min = 0, fov_deg = 0;
 double cube_len = 0, HALF_FOV_COS = 0, FOV_DEG = 0, total_distance = 0, lidar_end_time = 0, first_lidar_time = 0.0;
 int iterCount = 0, publish_count = 0, NUM_MAX_ITERATIONS = 0, laserCloudValidNum = 0, pcd_save_interval = -1, pcd_index = 0;
-bool lidar_pushed, flg_first_scan = true, flg_exit = false, flg_EKF_inited;
+bool lidar_pushed, flg_exit = false;
 bool scan_pub_en = false, dense_pub_en = false, scan_body_pub_en = false;
 
 vector<double> extrinT(3, 0.0);
@@ -132,8 +128,6 @@ deque<double> time_buffer;               // lidar times
 deque<PointCloudXYZI::Ptr> lidar_buffer; // lidar (feature) data after feature extraction or interval sampling
 deque<fast_lio_sam::core::ImuSample> imu_buffer;
 
-PointCloudXYZI::Ptr feats_undistort(new PointCloudXYZI());
-
 pcl::VoxelGrid<PointType> downSizeFilterMap;  // unused
 
 V3D euler_cur;
@@ -141,10 +135,9 @@ V3D position_last(Zero3d);
 V3D Lidar_T_wrt_IMU(Zero3d); // T lidar to imu (imu = r * lidar + t)
 M3D Lidar_R_wrt_IMU(Eye3d);  // R lidar to imu (imu = r * lidar + t)
 
-/*** EKF inputs and output ***/
+/*** estimator input, and its last state for publishing ***/
 MeasureGroup Measures;
 state_ikfom state_point;
-vect3 pos_lid; // lidar position in the world frame
 
 nav_msgs::msg::Path path;
 nav_msgs::msg::Odometry odomAftMapped;
@@ -155,14 +148,7 @@ typedef fast_lio_sam::core::PosePoint PointTypePose;
 int lidar_type = 0; // fast_lio_sam::ros::LidarType
 fast_lio_sam::core::LidarPreprocessorParams preprocess_params;
 std::unique_ptr<fast_lio_sam::core::LidarPreprocessor> preprocessor;    // created in main()
-std::unique_ptr<fast_lio_sam::core::ImuProcessor> imu_processor;        // created in main()
-std::unique_ptr<fast_lio_sam::core::LioFrontend> lio_frontend;          // created in main()
-
-/*back end*/
-fast_lio_sam::core::KeyframeStore keyframes;            // written by the main thread only
-std::unique_ptr<fast_lio_sam::core::LoopCloser> loop_closer;   // created in main()
-pcl::PointCloud<PointTypePose>::Ptr fastlio_unoptimized_cloudKeyPoses6D(new pcl::PointCloud<PointTypePose>()); // fastlio poses before optimisation
-pcl::PointCloud<PointTypePose>::Ptr gnss_cloudKeyPoses6D(new pcl::PointCloud<PointTypePose>()); // gnss trajectory
+std::unique_ptr<fast_lio_sam::core::Estimator> estimator;  // created in main(), main thread only
 
 // voxel filter paprams
 float odometrySurfLeafSize;
@@ -187,10 +173,7 @@ rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr pubRecentKeyFrame;
 rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr pubCloudRegisteredRaw;
 rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr pubLoopConstraintEdge;
 
-bool aLoopIsClosed = false;     // older poses changed; path and ikd-Tree not rebuilt yet
 deque<std_msgs::msg::Float64MultiArray> loopInfoVec;
-
-nav_msgs::msg::Path globalPath;
 
 // map cloud built from nearby keyframes, its kdtree, used to find neighbours for scan-to-map
 pcl::KdTreeFLANN<PointType>::Ptr kdtreeCornerFromMap(new pcl::KdTreeFLANN<PointType>());
@@ -203,33 +186,21 @@ pcl::VoxelGrid<PointType> downSizeFilterCorner;
 // pcl::VoxelGrid<PointType> downSizeFilterSurf;
 pcl::VoxelGrid<PointType> downSizeFilterSurroundingKeyPoses; // for surrounding key poses of scan-to-map optimization
 
-float transformTobeMapped[6]; // current frame pose (world frame)
-
 std::mutex mtxLoopInfo;
 
 // Surrounding map
-float surroundingkeyframeAddingDistThreshold;  // distance threshold for a new keyframe
-float surroundingkeyframeAddingAngleThreshold; // angle threshold for a new keyframe
 float surroundingKeyframeDensity;
 float surroundingKeyframeSearchRadius;
-
-fast_lio_sam::core::PoseGraph pose_graph;   // main thread only
 
 rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr pubLaserCloudSurround;
 rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr pubOptimizedGlobalMap ;           // publishes the final optimised map
 
-bool    recontructKdTree = false;
-int updateKdtreeCount = 0 ;        // update once every 100 times
-
 // gnss
 double last_timestamp_gnss = -1.0 ;
-deque<nav_msgs::msg::Odometry> gnss_buffer;
 geometry_msgs::msg::PoseStamped msg_gnss_pose;
 string gnss_topic ;
 bool useImuHeadingInitialization;   
 bool useGpsElevation;             // whether to use GPS elevation in the optimisation
-float gpsCovThreshold;          // covariance threshold for GPS heading and height difference
-float poseCovThreshold;       // pose covariance threshold, from isam2
 
 M3D Gnss_R_wrt_Lidar(Eye3d) ;         // gnss to imu extrinsic
 V3D Gnss_T_wrt_Lidar(Zero3d);
@@ -242,12 +213,6 @@ rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr pubGnssPath ;
 nav_msgs::msg::Path gps_path ;
 vector<double>       extrinT_Gnss2Lidar(3, 0.0);
 vector<double>       extrinR_Gnss2Lidar(9, 0.0);
-
-
-// global map visualization radius
-float globalMapVisualizationSearchRadius;
-float globalMapVisualizationPoseDensity;
-float globalMapVisualizationLeafSize;
 
 // saveMap
 rclcpp::Service<fast_lio_sam::srv::SaveMap>::SharedPtr srvSaveMap;
@@ -263,50 +228,28 @@ string savePCDDirectory;    // save path
 
 
 /**
- * Update the odometry path
+ * Path through all keyframes at their current poses
  */
-void updatePath(const PointTypePose &pose_in)
+nav_msgs::msg::Path keyframePath()
 {
-    string odometryFrame = "camera_init";
-    geometry_msgs::msg::PoseStamped pose_stamped;
-    pose_stamped.header.stamp = SecToStamp(pose_in.time);
-
-    pose_stamped.header.frame_id = odometryFrame;
-    pose_stamped.pose.position.x =  pose_in.x;
-    pose_stamped.pose.position.y = pose_in.y;
-    pose_stamped.pose.position.z =  pose_in.z;
-    tf2::Quaternion q;
-    q.setRPY(pose_in.roll, pose_in.pitch, pose_in.yaw);
-    pose_stamped.pose.orientation.x = q.x();
-    pose_stamped.pose.orientation.y = q.y();
-    pose_stamped.pose.orientation.z = q.z();
-    pose_stamped.pose.orientation.w = q.w();
-
-    globalPath.poses.push_back(pose_stamped);
-}
-
-/**
- * Pose format conversion
- */
-gtsam::Pose3 trans2gtsamPose(float transformIn[])
-{
-    return gtsam::Pose3(gtsam::Rot3::RzRyRx(transformIn[0], transformIn[1], transformIn[2]),
-                        gtsam::Point3(transformIn[3], transformIn[4], transformIn[5]));
-}
-
-/**
- * Pose format conversion
- */
-PointTypePose trans2PointTypePose(float transformIn[])
-{
-    PointTypePose thisPose6D;
-    thisPose6D.x = transformIn[3];
-    thisPose6D.y = transformIn[4];
-    thisPose6D.z = transformIn[5];
-    thisPose6D.roll = transformIn[0];
-    thisPose6D.pitch = transformIn[1];
-    thisPose6D.yaw = transformIn[2];
-    return thisPose6D;
+    nav_msgs::msg::Path keyframe_path;
+    for (const PointTypePose &pose : estimator->KeyframePoses())
+    {
+        geometry_msgs::msg::PoseStamped pose_stamped;
+        pose_stamped.header.stamp = SecToStamp(pose.time);
+        pose_stamped.header.frame_id = "camera_init";
+        pose_stamped.pose.position.x = pose.x;
+        pose_stamped.pose.position.y = pose.y;
+        pose_stamped.pose.position.z = pose.z;
+        tf2::Quaternion q;
+        q.setRPY(pose.roll, pose.pitch, pose.yaw);
+        pose_stamped.pose.orientation.x = q.x();
+        pose_stamped.pose.orientation.y = q.y();
+        pose_stamped.pose.orientation.z = q.z();
+        pose_stamped.pose.orientation.w = q.w();
+        keyframe_path.poses.push_back(pose_stamped);
+    }
+    return keyframe_path;
 }
 
 /**
@@ -327,71 +270,8 @@ sensor_msgs::msg::PointCloud2 publishCloud(
 }
 
 /**
- * Distance from a point to the origin
- */
-float pointDistance(PointType p)
-{
-    return sqrt(p.x * p.x + p.y * p.y + p.z * p.z);
-}
-
-/**
- * Distance between two points
- */
-float pointDistance(PointType p1, PointType p2)
-{
-    return sqrt((p1.x - p2.x) * (p1.x - p2.x) + (p1.y - p2.y) * (p1.y - p2.y) + (p1.z - p2.z) * (p1.z - p2.z));
-}
-
-/**
- * Initialisation
- */
-void allocateMemory()
-{
-    kdtreeSurroundingKeyPoses.reset(new pcl::KdTreeFLANN<PointType>());
-
-    kdtreeCornerFromMap.reset(new pcl::KdTreeFLANN<PointType>());
-    kdtreeSurfFromMap.reset(new pcl::KdTreeFLANN<PointType>());
-
-    for (int i = 0; i < 6; ++i)
-    {
-        transformTobeMapped[i] = 0;
-    }
-}
-
-//  eulerAngle 2 Quaterniond
-Eigen::Quaterniond  EulerToQuat(float roll_, float pitch_, float yaw_)
-{
-    Eigen::Quaterniond q ;            // quaternions q and -q are equal
-    Eigen::AngleAxisd roll(double(roll_), Eigen::Vector3d::UnitX());
-    Eigen::AngleAxisd pitch(double(pitch_), Eigen::Vector3d::UnitY());
-    Eigen::AngleAxisd yaw(double(yaw_), Eigen::Vector3d::UnitZ());
-    q = yaw * pitch * roll ;
-    q.normalize();
-    return q ;
-}
-
-// copy the updated pose into transformTobeMapped
-void getCurPose(state_ikfom cur_state)
-{
-    // Euler angles have no group property, so converting from SO3 or from a plain rotation matrix gives the same result
-    Eigen::Vector3d eulerAngle = cur_state.rot.matrix().eulerAngles(2,1,0);        // yaw pitch roll, unit: rad
-    // V3D eulerAngle  =  SO3ToEuler(cur_state.rot)/57.3 ;     // fastlio's own roll pitch yaw, unit: deg, rotation order zyx
-
-    // transformTobeMapped[0] = eulerAngle(0);                // roll; with SO3ToEuler the order is rpy
-    // transformTobeMapped[1] = eulerAngle(1);                //  pitch
-    // transformTobeMapped[2] = eulerAngle(2);                //  yaw
-    
-    transformTobeMapped[0] = eulerAngle(2);                // roll; with eulerAngles(2,1,0) the order is ypr
-    transformTobeMapped[1] = eulerAngle(1);                //  pitch
-    transformTobeMapped[2] = eulerAngle(0);                //  yaw
-    transformTobeMapped[3] = cur_state.pos(0);          //  x
-    transformTobeMapped[4] = cur_state.pos(1);          //   y
-    transformTobeMapped[5] = cur_state.pos(2);          // z
-}
-
-/**
  * Show the loops found so far in rviz; they enter the graph with the next keyframe,
- * or before saving (flushPendingLoops)
+ * or before saving (Estimator::TakeSnapshot)
  */
 void visualizeLoopClosure(const fast_lio_sam::core::LoopPass &pass)
 {
@@ -455,7 +335,8 @@ void visualizeLoopClosure(const fast_lio_sam::core::LoopPass &pass)
     pubLoopConstraintEdge->publish(markerArray);
 }
 
-// Called by the loop closer on the thread that runs the pass: log, loop clouds, and loop edges
+// Called by the loop closer on the thread that runs the pass: log, loop clouds, and loop edges.
+// Uses only the pass and publishers, never the estimator.
 void onLoopEvent(const fast_lio_sam::core::LoopEvent event, const fast_lio_sam::core::LoopPass &pass)
 {
     if (event == fast_lio_sam::core::LoopEvent::kCandidate)
@@ -496,240 +377,56 @@ void onLoopEvent(const fast_lio_sam::core::LoopEvent event, const fast_lio_sam::
     std::cout << "loopNoiseQueue   =   " << pass.loop.var << std::endl;
 }
 
-/**
- * Add the current pose to the graph as the next keyframe, connected to the last one
- */
-void addOdomFactor()
+// Log what the back end did
+void logGraphUpdate(const fast_lio_sam::core::GraphUpdate &update)
 {
-    const gtsam::Pose3 current = trans2gtsamPose(transformTobeMapped);
-    const gtsam::Pose3 previous =
-        keyframes.empty() ? current : fast_lio_sam::core::ToPose3(keyframes.last());
-    pose_graph.AddKeyframe(previous, current);
-}
-
-/**
- * Add the loops to the graph; returns true if at least one was accepted
- */
-bool addLoopFactor(const vector<fast_lio_sam::core::LoopConstraint> &loops)
-{
-    bool accepted = false;
-    for (const fast_lio_sam::core::LoopConstraint &loop : loops)
+    for (int i = 0; i < update.positions_refused; i++)
     {
-        if (pose_graph.AddLoop(loop))
-        {
-            accepted = true;
-        }
-        else
-        {
-            RCLCPP_ERROR(kLogger, "Loop %d-%d refused by the pose graph", loop.from, loop.to);
-        }
+        RCLCPP_WARN(kLogger, "GPS measurement refused: invalid position or variance");
     }
-    return accepted;
-}
-
-/**
- * Add the GPS factor
-*/
-void addGPSFactor()
-{
-    if (gnss_buffer.empty())
-        return;
-    // no GPS factor if there are no keyframes or the first and last keyframes are less than 5 m apart
-    const auto positions = fast_lio_sam::core::Positions(keyframes.Snapshot().poses);
-    if (positions->empty() || pointDistance(positions->front(), positions->back()) < 5.0)
-        return;
-    // pose covariance small: no need for GPS correction (last optimised keyframe, position part)
-    const fast_lio_sam::core::PoseCovariance &covariance = pose_graph.LatestCovariance();
-    if (covariance(3,3) < poseCovThreshold && covariance(4,4) < poseCovThreshold)
-        return;
-    static PointType lastGPSPoint;      // latest gps data
-    while (!gnss_buffer.empty())
+    if (update.position_added)
     {
-        // drop odometry older than 0.2 s before the current frame
-        if (StampToSec(gnss_buffer.front().header.stamp) < lidar_end_time - 0.05)
-        {
-            gnss_buffer.pop_front();
-        }
-        // more than 0.2 s after the current frame: stop
-        else if (StampToSec(gnss_buffer.front().header.stamp) > lidar_end_time + 0.05)
-        {
-            break;
-        }
-        else
-        {
-            nav_msgs::msg::Odometry thisGPS = gnss_buffer.front();
-            gnss_buffer.pop_front();
-            // GPS noise covariance too large: unusable
-            float noise_x = thisGPS.pose.covariance[0];         // x covariance
-            float noise_y = thisGPS.pose.covariance[7];
-            float noise_z = thisGPS.pose.covariance[14];      // z (elevation) covariance
-            if (noise_x > gpsCovThreshold || noise_y > gpsCovThreshold)
-                continue;
-            // GPS odometry position
-            float gps_x = thisGPS.pose.pose.position.x;
-            float gps_y = thisGPS.pose.pose.position.y;
-            float gps_z = thisGPS.pose.pose.position.z;
-            if (!useGpsElevation)           // whether to use the gps height
-            {
-                gps_z = transformTobeMapped[5];
-                noise_z = 0.01;
-            }
-
-            // (0,0,0) is invalid data
-            if (abs(gps_x) < 1e-6 && abs(gps_y) < 1e-6)
-                continue;
-            // add a GPS odometry point every 5 m
-            PointType curGPSPoint;
-            curGPSPoint.x = gps_x;
-            curGPSPoint.y = gps_y;
-            curGPSPoint.z = gps_z;
-            if (pointDistance(curGPSPoint, lastGPSPoint) < 5.0)
-                continue;
-            // variances are checked before the floor of 1 m^2, which would make a negative one valid
-            const Eigen::Vector3d variances(noise_x, noise_y, noise_z);     // [m^2]
-            if (!variances.allFinite() || variances.minCoeff() < 0.0 ||
-                !pose_graph.AddPosition(Eigen::Vector3d(gps_x, gps_y, gps_z), variances.cwiseMax(1.0)))
-            {
-                RCLCPP_WARN(kLogger, "GPS measurement refused: invalid position or variance");
-                continue;
-            }
-            lastGPSPoint = curGPSPoint;
-            RCLCPP_INFO(kLogger, "GPS Factor Added");
-            break;
-        }
+        RCLCPP_INFO(kLogger, "GPS Factor Added");
     }
-}
-
-// poses of all keyframes from the pose graph
-std::vector<PointTypePose> estimatedKeyPoses()
-{
-    std::vector<PointTypePose> key_poses(pose_graph.size());
-    for (size_t i = 0; i < key_poses.size(); ++i)
+    for (const fast_lio_sam::core::LoopConstraint &loop : update.refused_loops)
     {
-        const gtsam::Pose3 estimate = pose_graph.Pose(i);
-        key_poses[i].x = estimate.translation().x();
-        key_poses[i].y = estimate.translation().y();
-        key_poses[i].z = estimate.translation().z();
-        key_poses[i].roll = estimate.rotation().roll();
-        key_poses[i].pitch = estimate.rotation().pitch();
-        key_poses[i].yaw = estimate.rotation().yaw();
+        RCLCPP_ERROR(kLogger, "Loop %d-%d refused by the pose graph", loop.from, loop.to);
     }
-    return key_poses;
-}
-
-// LiDAR-IMU extrinsic of the current filter state
-fast_lio_sam::core::Extrinsic currentExtrinsic()
-{
-    return {state_point.offset_R_L_I, state_point.offset_T_L_I};
-}
-
-void saveKeyFramesAndFactor()
-{
-    // compute the pose change between the current and previous frame; if it is too small, not a keyframe, otherwise a keyframe
-    if (!keyframes.empty() &&
-        !fast_lio_sam::core::IsNewKeyframe(keyframes.last(),
-                                           trans2PointTypePose(transformTobeMapped),
-                                           surroundingkeyframeAddingDistThreshold,
-                                           surroundingkeyframeAddingAngleThreshold)) {
-        return;
-    }
-    // lidar odometry factor (from fast-lio); input is the frame_relative pose between frames (body frame)
-    addOdomFactor();
-    // GPS factor (UTM -> WGS84)
-    addGPSFactor();
-    // loop factor (rs-loop-detect), detection based on Euclidean distance
-    addLoopFactor(loop_closer->TakeLoops());
-    // run the optimisation; true if the poses of older keyframes changed
-    aLoopIsClosed = pose_graph.Optimize();
-
-    PointTypePose thisPose6D;
-    gtsam::Pose3 latestEstimate;
-
-    // current frame pose result
-    latestEstimate = pose_graph.LatestPose();
-
-    thisPose6D.x = latestEstimate.translation().x();
-    thisPose6D.y = latestEstimate.translation().y();
-    thisPose6D.z = latestEstimate.translation().z();
-    thisPose6D.roll = latestEstimate.rotation().roll();
-    thisPose6D.pitch = latestEstimate.rotation().pitch();
-    thisPose6D.yaw = latestEstimate.rotation().yaw();
-    thisPose6D.time = lidar_end_time;
-
-    Eigen::Vector3d pos(latestEstimate.translation().x(),
-                        latestEstimate.translation().y(),
-                        latestEstimate.translation().z());
-    Eigen::Quaterniond q = EulerToQuat(latestEstimate.rotation().roll(),
-                                       latestEstimate.rotation().pitch(),
-                                       latestEstimate.rotation().yaw());
-
-    // correct the filter pose with isam2 result
-    lio_frontend->CorrectPose(pos, q);
-    state_point = lio_frontend->filter().get_x();
-
-    // TODO: correcting P needs study; doing it the way yanliangwang does (modifying p) makes it diverge
-    // esekfom::esekf<state_ikfom, 12, input_ikfom>::cov P_updated = kf.get_P(); // get the covariance matrix of the current state estimate
-    // P_updated.setIdentity();
-    // P_updated(6, 6) = P_updated(7, 7) = P_updated(8, 8) = 0.00001;
-    // P_updated(9, 9) = P_updated(10, 10) = P_updated(11, 11) = 0.00001;
-    // P_updated(15, 15) = P_updated(16, 16) = P_updated(17, 17) = 0.0001;
-    // P_updated(18, 18) = P_updated(19, 19) = P_updated(20, 20) = 0.001;
-    // P_updated(21, 21) = P_updated(22, 22) = 0.00001;
-    // kf.change_P(P_updated);
-
-    // keyframe cloud: a copy of the whole scan, not downsampled
-    const pcl::PointCloud<PointType>::ConstPtr cloud(
-        new pcl::PointCloud<PointType>(*feats_undistort));
-    // one step for the loop thread: keyframe, extrinsic after this scan's update, corrected poses
-    keyframes.Publish(thisPose6D, cloud, currentExtrinsic(),
-                      aLoopIsClosed ? estimatedKeyPoses() : std::vector<PointTypePose>());
-    updatePath(thisPose6D); // visualise the path after update
-}
-
-// the visualization parameters also define the map that replaces the ikd-Tree after a loop
-fast_lio_sam::core::SubmapParams submapParams()
-{
-    return {globalMapVisualizationSearchRadius, globalMapVisualizationPoseDensity,
-            globalMapVisualizationLeafSize};
-}
-
-void recontructIKdTree(){
-    if(recontructKdTree  &&  updateKdtreeCount >  0){
-        const pcl::PointCloud<PointType>::Ptr submap =
-            fast_lio_sam::core::BuildSubmap(
-                keyframes.Snapshot(), currentExtrinsic(), submapParams(), numberOfCores);
-        std::cout << "subMapKeyFramesDS sizes = " << submap->points.size() << std::endl;
-        lio_frontend->RebuildMap(submap->points);
-        updateKdtreeCount = 0;
+    if (update.rebuild)
+    {
+        std::cout << "subMapKeyFramesDS sizes = " << update.rebuild->submap_pts << std::endl;
         RCLCPP_INFO(kLogger, "Reconstructed ikdtree ");
-        std::cout << "featsFromMapNum = " << lio_frontend->map().NumPoints() << std::endl;
+        std::cout << "featsFromMapNum = " << update.rebuild->map_pts << std::endl;
     }
-        updateKdtreeCount ++ ; 
+    if (update.corrected)
+    {
+        RCLCPP_INFO(kLogger, "ISMA2 Update");
+    }
 }
 
-/**
- * Update the poses of all variable nodes in the factor graph, i.e. all past keyframe poses, and update the odometry path
- */
-void correctPoses()
+// Log what happened to a scan
+void logScan(const fast_lio_sam::core::ScanOutput &scan)
 {
-    if (keyframes.empty())
-        return;
-
-    if (aLoopIsClosed == true)
+    using fast_lio_sam::core::ScanStatus;
+    if (scan.imu_initialized)
     {
-        // clear the odometry path
-        globalPath.poses.clear();
-        // rebuild the odometry path from the keyframe poses corrected in saveKeyFramesAndFactor
-        const fast_lio_sam::core::PoseCloud key_poses = keyframes.Snapshot().poses;
-        for (const PointTypePose &key_pose : key_poses)
-        {
-            updatePath(key_pose);
-        }
-        // clear the local map, reconstruct the ikdtree submap
-        recontructIKdTree();
-        RCLCPP_INFO(kLogger, "ISMA2 Update");
-        aLoopIsClosed = false;
+        RCLCPP_INFO(kLogger, "IMU Initial Done");
+        ofstream(DEBUG_FILE_DIR("imu.txt"), ios::out);  // empty file, kept until parameter cleanup
     }
+    if (scan.status == ScanStatus::kNoImu)
+    {
+        RCLCPP_WARN(kLogger, "LiDAR scan %.6f: no new IMU samples, scan skipped",
+                    Measures.lidar_beg_time);
+    }
+    if (scan.status == ScanStatus::kNoPoints || scan.status == ScanStatus::kSkipped)
+    {
+        RCLCPP_WARN(kLogger, "No point, skip this scan!\n");
+    }
+    if (scan.status == ScanStatus::kUpdated && scan.num_matches == 0)
+    {
+        RCLCPP_WARN(kLogger, "No Effective Points! \n");
+    }
+    logGraphUpdate(scan.graph);
 }
 
 void SigHandle(int sig)
@@ -866,8 +563,7 @@ void gnss_cbk(const sensor_msgs::msg::NavSatFix::ConstSharedPtr& msg_in)
     // no time correction
     if (timestamp < last_timestamp_gnss)
     {
-        RCLCPP_WARN(kLogger, "gnss loop back, clear buffer");
-        gnss_buffer.clear();
+        RCLCPP_WARN(kLogger, "gnss loop back, clear buffer");   // cleared by the estimator
     }
 
     last_timestamp_gnss = timestamp;
@@ -899,23 +595,11 @@ void gnss_cbk(const sensor_msgs::msg::NavSatFix::ConstSharedPtr& msg_in)
         gnss_to_lidar.pretranslate(Gnss_T_wrt_Lidar);
         gnss_pose  =  gnss_to_lidar  *  gnss_pose ;                    // gnss into the lidar frame (the current Gnss_T_wrt_Lidar is only a rough initial value)
 
-        nav_msgs::msg::Odometry gnss_data_enu ;
-        // add new message to buffer:
-        gnss_data_enu.header.stamp = SecToStamp(gnss_data.time);
-        gnss_data_enu.pose.pose.position.x =  gnss_pose(0,3) ;  //gnss_data.local_E ;   north
-        gnss_data_enu.pose.pose.position.y =  gnss_pose(1,3) ;  //gnss_data.local_N;    east
-        gnss_data_enu.pose.pose.position.z =  gnss_pose(2,3) ;  // down
-
-        gnss_data_enu.pose.pose.orientation.x =  geoQuat.x ;                // gnss attitude is unobservable, so attitude is for visualisation only, taken from the imu
-        gnss_data_enu.pose.pose.orientation.y =  geoQuat.y;
-        gnss_data_enu.pose.pose.orientation.z =  geoQuat.z;
-        gnss_data_enu.pose.pose.orientation.w =  geoQuat.w;
-
-        gnss_data_enu.pose.covariance[0] = gnss_data.pose_cov[0] ;
-        gnss_data_enu.pose.covariance[7] = gnss_data.pose_cov[1] ;
-        gnss_data_enu.pose.covariance[14] = gnss_data.pose_cov[2] ;
-
-        gnss_buffer.push_back(gnss_data_enu);
+        fast_lio_sam::core::GnssMeasurement measurement;
+        measurement.time = StampToSec(SecToStamp(gnss_data.time));
+        measurement.pos = gnss_pose.block<3, 1>(0, 3);  // north, east, down
+        measurement.vars = V3D(gnss_data.pose_cov[0], gnss_data.pose_cov[1], gnss_data.pose_cov[2]);
+        estimator->AddGnss(measurement);
 
         // visial gnss path in rviz:
         msg_gnss_pose.header.frame_id = "camera_init";
@@ -926,18 +610,6 @@ void gnss_cbk(const sensor_msgs::msg::NavSatFix::ConstSharedPtr& msg_in)
         msg_gnss_pose.pose.position.z = gnss_pose(2,3) ;
 
         gps_path.poses.push_back(msg_gnss_pose);
-
-        //  save_gnss path
-        PointTypePose thisPose6D;  
-        thisPose6D.x = msg_gnss_pose.pose.position.x ;
-        thisPose6D.y = msg_gnss_pose.pose.position.y ;
-        thisPose6D.z = msg_gnss_pose.pose.position.z ;
-        thisPose6D.intensity = 0;
-        thisPose6D.roll =0;
-        thisPose6D.pitch = 0;
-        thisPose6D.yaw = 0;
-        thisPose6D.time = lidar_end_time;
-        gnss_cloudKeyPoses6D->push_back(thisPose6D);   
     }
 
 
@@ -1011,7 +683,8 @@ void publish_frame_world(const rclcpp::Publisher<sensor_msgs::msg::PointCloud2>:
 {
     if (scan_pub_en)
     {
-        const PointCloudXYZI *laserCloudFullRes = dense_pub_en ? feats_undistort.get() : &lio_frontend->scan();
+        const PointCloudXYZI *laserCloudFullRes = dense_pub_en ? &estimator->deskewed()
+                                                               : &estimator->downsampled();
         int size = laserCloudFullRes->points.size();
         PointCloudXYZI::Ptr laserCloudWorld(
             new PointCloudXYZI(size, 1));
@@ -1035,13 +708,13 @@ void publish_frame_world(const rclcpp::Publisher<sensor_msgs::msg::PointCloud2>:
     /* 2. noted that pcd save will influence the real-time performences **/
     if (pcd_save_en)
     {
-        int size = feats_undistort->points.size();
+        int size = estimator->deskewed().points.size();
         PointCloudXYZI::Ptr laserCloudWorld(
             new PointCloudXYZI(size, 1));
 
         for (int i = 0; i < size; i++)
         {
-            RGBpointBodyToWorld(&feats_undistort->points[i],
+            RGBpointBodyToWorld(&estimator->deskewed().points[i],
                                 &laserCloudWorld->points[i]);
         }
         *pcl_wait_save += *laserCloudWorld;
@@ -1063,12 +736,12 @@ void publish_frame_world(const rclcpp::Publisher<sensor_msgs::msg::PointCloud2>:
 
 void publish_frame_body(const rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr &pubLaserCloudFull_body)          // publish the cloud in the body (imu) frame
 {
-    int size = feats_undistort->points.size();
+    int size = estimator->deskewed().points.size();
     PointCloudXYZI::Ptr laserCloudIMUBody(new PointCloudXYZI(size, 1));
 
     for (int i = 0; i < size; i++)
     {
-        RGBpointBodyLidarToIMU(&feats_undistort->points[i],
+        RGBpointBodyLidarToIMU(&estimator->deskewed().points[i],
                                &laserCloudIMUBody->points[i]);
     }
 
@@ -1099,7 +772,7 @@ void publish_odometry(const rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPt
     odomAftMapped.header.stamp = SecToStamp(lidar_end_time); // ros::Time().fromSec(lidar_end_time);
     set_posestamp(odomAftMapped.pose);
     pubOdomAftMapped->publish(odomAftMapped);
-    auto P = lio_frontend->filter().get_P();
+    const auto &P = estimator->covariance();
     for (int i = 0; i < 6; i++)
     {
         int k = i < 3 ? i + 3 : i - 3;
@@ -1142,17 +815,6 @@ void publish_path(const rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr pubPat
     {
         path.poses.push_back(msg_body_pose);
         pubPath->publish(path);
-        
-        //  save  unoptimized pose
-         V3D rot_ang(Log( state_point.rot.toRotationMatrix())); // rotation vector
-        PointTypePose thisPose6D;  
-        thisPose6D.x = msg_body_pose.pose.position.x ;
-        thisPose6D.y = msg_body_pose.pose.position.y ;
-        thisPose6D.z = msg_body_pose.pose.position.z ;
-        thisPose6D.roll = rot_ang(0) ;
-        thisPose6D.pitch = rot_ang(1) ;
-        thisPose6D.yaw = rot_ang(2) ;
-        fastlio_unoptimized_cloudKeyPoses6D->push_back(thisPose6D);   
     }
 }
 
@@ -1167,10 +829,10 @@ void publish_path_update(const rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr
         kkk++;
         if (kkk % 10 == 0)
         {
-            // path.poses.push_back(globalPath);
-            globalPath.header.stamp = timeLaserInfoStamp;
-            globalPath.header.frame_id = odometryFrame;
-            pubPath->publish(globalPath);
+            nav_msgs::msg::Path keyframe_path = keyframePath();
+            keyframe_path.header.stamp = timeLaserInfoStamp;
+            keyframe_path.header.frame_id = odometryFrame;
+            pubPath->publish(keyframe_path);
         }
     }
 }
@@ -1189,34 +851,6 @@ void publish_gnss_path(const rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr p
     }
 }
 
-/**
- * Insert loops accepted after the last keyframe before saving: evaluate the last keyframe once,
- * optimise, correct the keyframe poses and the filter pose, rebuild the path and the ikd-Tree
- */
-void flushPendingLoops()
-{
-    // no pass of the loop thread until the end of this function,
-    // also not during optimisation, pose correction and map rebuild
-    const std::unique_lock<std::mutex> paused = loop_closer->Pause();
-    if (!addLoopFactor(loop_closer->Flush(paused)))
-    {
-        return;     // no loop accepted: estimator unchanged
-    }
-    const gtsam::Pose3 lastBefore = pose_graph.LatestPose();    // T_lo
-    aLoopIsClosed = pose_graph.Optimize();
-    const gtsam::Pose3 lastAfter = pose_graph.LatestPose();     // T_ln
-    keyframes.Correct(estimatedKeyPoses());
-
-    // filter pose kept relative to the last keyframe; T_c' = T_ln * T_lo^-1 * T_c
-    const state_ikfom state = lio_frontend->filter().get_x();
-    const gtsam::Pose3 cur(gtsam::Rot3(state.rot.toRotationMatrix()), state.pos);
-    const gtsam::Pose3 corrected = lastAfter * lastBefore.inverse() * cur;
-    lio_frontend->CorrectPose(corrected.translation(),
-                              Eigen::Quaterniond(corrected.rotation().matrix()));
-    state_point = lio_frontend->filter().get_x();
-    correctPoses(); // path, ikd-Tree, "ISMA2 Update"; clears aLoopIsClosed
-}
-
 // $HOME + destination, or $HOME + savePCDDirectory; throws std::invalid_argument without HOME
 string saveDir(const string &destination) {
     const char *home = std::getenv("HOME");
@@ -1228,16 +862,13 @@ string saveDir(const string &destination) {
 }
 
 /**
- * Flush the pending loops, then copy everything a save needs; estimator thread only
+ * Insert the loops that wait for a keyframe, then copy everything a save needs
  */
 fast_lio_sam::core::MapSnapshot takeSnapshot()
 {
-    flushPendingLoops();
-    fast_lio_sam::core::MapSnapshot snapshot;
-    snapshot.keyframes = keyframes.Snapshot();
-    snapshot.keyframes.extrinsic = currentExtrinsic();
-    snapshot.front_end_poses = *fastlio_unoptimized_cloudKeyPoses6D;
-    snapshot.gnss_poses = *gnss_cloudKeyPoses6D;
+    fast_lio_sam::core::GraphUpdate flushed;
+    const fast_lio_sam::core::MapSnapshot snapshot = estimator->TakeSnapshot(flushed);
+    logGraphUpdate(flushed);
     return snapshot;
 }
 
@@ -1326,11 +957,10 @@ bool saveMapService(const fast_lio_sam::srv::SaveMap::Request &req)
 void publishGlobalMap()
 {
     /*** if path is too large, the rvis will crash ***/
-    if (pubLaserCloudSurround->get_subscription_count() == 0 || keyframes.empty())
+    if (pubLaserCloudSurround->get_subscription_count() == 0)
         return;
-    const pcl::PointCloud<PointType>::Ptr submap = fast_lio_sam::core::BuildSubmap(
-        keyframes.Snapshot(), currentExtrinsic(), submapParams(), numberOfCores);
-    publishCloud(pubLaserCloudSurround, submap, SecToStamp(lidar_end_time), "camera_init");
+    publishCloud(pubLaserCloudSurround, estimator->Submap(),
+                 SecToStamp(lidar_end_time), "camera_init");
 }
 
 // declares a ROS 2 parameter and reads it into value, as nh.param() did
@@ -1372,12 +1002,6 @@ bool ExtrinsicFromParams(const std::string &name_t, const std::string &name_r,
 
 int main(int argc, char **argv)
 {
-    // allocateMemory();
-    for (int i = 0; i < 6; ++i)
-    {
-        transformTobeMapped[i] = 0;
-    }
-
     rclcpp::init(argc, argv);
     auto node = std::make_shared<rclcpp::Node>("laserMapping");
 
@@ -1457,13 +1081,16 @@ int main(int argc, char **argv)
     GetParam<double>(node, "mappingProcessInterval", mappingProcessInterval, 0.15);
 
     // save keyframes
-    GetParam<float>(node, "surroundingkeyframeAddingDistThreshold", surroundingkeyframeAddingDistThreshold, 20.0);
-    GetParam<float>(node, "surroundingkeyframeAddingAngleThreshold", surroundingkeyframeAddingAngleThreshold, 0.2);
+    fast_lio_sam::core::EstimatorParams estimator_params;
+    estimator_params.num_threads = numberOfCores;
+    estimator_params.keep_front_end_poses = path_en;
+    GetParam<float>(node, "surroundingkeyframeAddingDistThreshold", estimator_params.keyframe_min_dist, 20.0);
+    GetParam<float>(node, "surroundingkeyframeAddingAngleThreshold", estimator_params.keyframe_min_angle, 0.2);
     GetParam<float>(node, "surroundingKeyframeDensity", surroundingKeyframeDensity, 1.0);
     GetParam<float>(node, "surroundingKeyframeSearchRadius", surroundingKeyframeSearchRadius, 50.0);
 
     // loop clousre
-    fast_lio_sam::core::LoopCloserParams loop_params;
+    fast_lio_sam::core::LoopCloserParams &loop_params = estimator_params.loop;
     GetParam<bool>(node, "loopClosureEnableFlag", loop_params.enabled, false);
     GetParam<float>(node, "loopClosureFrequency", loop_params.freq, 1.0);
     GetParam<int>(node, "surroundingKeyframeSize", surroundingKeyframeSize, 50);
@@ -1477,18 +1104,6 @@ int main(int argc, char **argv)
     {
         std::cout << "loopClosureEnableFlag   ==  false " << endl;
     }
-    try
-    {
-        loop_closer = std::make_unique<fast_lio_sam::core::LoopCloser>(loop_params,
-                                                                       keyframes,
-                                                                       onLoopEvent);
-    }
-    catch (const std::invalid_argument &error)
-    {
-        RCLCPP_FATAL(kLogger, "%s", error.what());
-        rclcpp::shutdown();
-        return 1;
-    }
 
     // gnss
     GetParam<string>(node, "common.gnss_topic", gnss_topic,"/gps/fix");
@@ -1496,17 +1111,18 @@ int main(int argc, char **argv)
     GetParam<vector<double>>(node, "mapping.extrinT_Gnss2Lidar", extrinT_Gnss2Lidar, vector<double>());
     GetParam<bool>(node, "useImuHeadingInitialization", useImuHeadingInitialization, false);
     GetParam<bool>(node, "useGpsElevation", useGpsElevation, false);
-    GetParam<float>(node, "gpsCovThreshold", gpsCovThreshold, 2.0);
-    GetParam<float>(node, "poseCovThreshold", poseCovThreshold, 25.0);
+    estimator_params.use_gnss_elevation = useGpsElevation;
+    GetParam<float>(node, "gpsCovThreshold", estimator_params.max_gnss_var, 2.0);
+    GetParam<float>(node, "poseCovThreshold", estimator_params.min_pose_variance, 25.0);
 
 
     // Visualization
-    GetParam<float>(node, "globalMapVisualizationSearchRadius", globalMapVisualizationSearchRadius, 1e3);
-    GetParam<float>(node, "globalMapVisualizationPoseDensity", globalMapVisualizationPoseDensity, 10.0);
-    GetParam<float>(node, "globalMapVisualizationLeafSize", globalMapVisualizationLeafSize, 1.0);
+    GetParam<float>(node, "globalMapVisualizationSearchRadius", estimator_params.submap.radius, 1e3);
+    GetParam<float>(node, "globalMapVisualizationPoseDensity", estimator_params.submap.keyframe_spacing, 10.0);
+    GetParam<float>(node, "globalMapVisualizationLeafSize", estimator_params.submap.voxel_size, 1.0);
 
     // reconstruct ikdtree 
-    GetParam<bool>(node, "recontructKdTree", recontructKdTree, false);
+    GetParam<bool>(node, "recontructKdTree", estimator_params.rebuild_map, false);
 
     // savMap
     GetParam<bool>(node, "savePCD", savePCD, false);
@@ -1531,14 +1147,13 @@ int main(int argc, char **argv)
         rclcpp::shutdown();
         return 1;
     }
-    fast_lio_sam::core::ImuProcessorParams imu_params;
+    fast_lio_sam::core::ImuProcessorParams &imu_params = estimator_params.imu;
     imu_params.gyr_cov = gyr_cov;
     imu_params.acc_cov = acc_cov;
     imu_params.b_gyr_cov = b_gyr_cov;
     imu_params.b_acc_cov = b_acc_cov;
     imu_params.extrinsic_rot = Lidar_R_wrt_IMU;
     imu_params.extrinsic_trans = Lidar_T_wrt_IMU;
-    imu_processor = std::make_unique<fast_lio_sam::core::ImuProcessor>(imu_params);
 
     // set the gnss extrinsic
 #ifdef FAST_LIO_SAM_GNSS
@@ -1550,15 +1165,24 @@ int main(int argc, char **argv)
     }
 #endif
 
-    fast_lio_sam::core::LioFrontendParams frontend_params;
+    fast_lio_sam::core::LioFrontendParams &frontend_params = estimator_params.frontend;
     frontend_params.max_iters = NUM_MAX_ITERATIONS;
     frontend_params.scan_voxel_size = filter_size_surf_min;
     frontend_params.estimate_extrinsic = extrinsic_est_en;
     frontend_params.map.cube_side = cube_len;
     frontend_params.map.det_range = DET_RANGE;
     frontend_params.map.voxel_size = filter_size_map_min;
-    lio_frontend =
-        std::make_unique<fast_lio_sam::core::LioFrontend>(frontend_params);
+    try
+    {
+        estimator =
+            std::make_unique<fast_lio_sam::core::Estimator>(estimator_params, onLoopEvent);
+    }
+    catch (const std::invalid_argument &error)
+    {
+        RCLCPP_FATAL(kLogger, "%s", error.what());
+        rclcpp::shutdown();
+        return 1;
+    }
     /*** debug record ***/
     ofstream fout_pre(DEBUG_FILE_DIR("mat_pre.txt"), ios::out);
     for (const char *name : {"mat_out.txt", "dbg.txt", "pos_log.txt"})
@@ -1613,7 +1237,7 @@ int main(int argc, char **argv)
     tf_broadcaster = std::make_shared<tf2_ros::TransformBroadcaster>(node);
 
     // loop detection thread
-    loop_closer->Start();
+    estimator->Start();
 
     //------------------------------------------------------------------------------------------------------
     signal(SIGINT, SigHandle);
@@ -1630,87 +1254,37 @@ int main(int argc, char **argv)
         /// in Measure, store the current lidar data and the imu data within its scan time
         if (sync_packages(Measures))
         {
-            loop_closer->SetScanTime(lidar_end_time);
-            // first lidar frame
-            if (flg_first_scan)
+            const fast_lio_sam::core::ScanOutput scan = estimator->ProcessScan(Measures);
+            logScan(scan);
+            if (scan.status == fast_lio_sam::core::ScanStatus::kFirstScan)
             {
-                first_lidar_time = Measures.lidar_beg_time; // record the first frame's absolute time
-                flg_first_scan = false;
-                continue;
+                first_lidar_time = Measures.lidar_beg_time;     // record the first frame's absolute time
             }
-
-            // propagate with the imu data and lidar data to undistort the cloud; interval sampling or feature extraction already done
-            // feats_undistort is the undistorted cloud, lidar frame
-            const bool was_initialized = imu_processor->initialized();
-            if (!imu_processor->Process(Measures, lio_frontend->filter(), *feats_undistort))
-            {
-                RCLCPP_WARN(kLogger, "LiDAR scan %.6f: no new IMU samples, scan skipped",
-                            Measures.lidar_beg_time);
-                continue;
-            }
-            if (!was_initialized && imu_processor->initialized())
-            {
-                RCLCPP_INFO(kLogger, "IMU Initial Done");
-                ofstream(DEBUG_FILE_DIR("imu.txt"), ios::out);  // empty file, kept until parameter cleanup
-            }
-            state_point = lio_frontend->filter().get_x();                           // predicted body state after forward propagation
-            pos_lid = state_point.pos + state_point.rot * state_point.offset_T_L_I; // lidar position in the global frame
-
-            if (feats_undistort->empty() || (feats_undistort == NULL))
-            {
-                RCLCPP_WARN(kLogger, "No point, skip this scan!\n");
-                continue;
-            }
-
-            // check that the current lidar time is far enough from the earliest lidar time
-            flg_EKF_inited = (Measures.lidar_beg_time - first_lidar_time) < INIT_TIME ? false : true;
-
-            /*** scan matching and iterated Kalman filter update ***/
-            const fast_lio_sam::core::ScanResult result = lio_frontend->ProcessScan(feats_undistort);
-            if (result == fast_lio_sam::core::ScanResult::kSkipped)
-            {
-                RCLCPP_WARN(kLogger, "No point, skip this scan!\n");
-            }
-            if (result != fast_lio_sam::core::ScanResult::kUpdated)
+            if (scan.status != fast_lio_sam::core::ScanStatus::kUpdated)
             {
                 continue;
             }
-            if (lio_frontend->num_matches() == 0)
-            {
-                RCLCPP_WARN(kLogger, "No Effective Points! \n");
-            }
 
-            // predicted state (state_point is not updated yet)
-            V3D ext_euler = SO3ToEuler(state_point.offset_R_L_I);
+            // predicted state
+            const state_ikfom &predicted = scan.predicted;
+            V3D ext_euler = SO3ToEuler(predicted.offset_R_L_I);
             fout_pre << setw(20) << Measures.lidar_beg_time - first_lidar_time << " "
-                     << euler_cur.transpose() << " " << state_point.pos.transpose() << " "
-                     << ext_euler.transpose() << " " << state_point.offset_T_L_I.transpose() << " "
-                     << state_point.vel.transpose() << " " << state_point.bg.transpose() << " "
-                     << state_point.ba.transpose() << " " << state_point.grav << endl;
+                     << euler_cur.transpose() << " " << predicted.pos.transpose() << " "
+                     << ext_euler.transpose() << " " << predicted.offset_T_L_I.transpose() << " "
+                     << predicted.vel.transpose() << " " << predicted.bg.transpose() << " "
+                     << predicted.ba.transpose() << " " << predicted.grav << endl;
 
-            state_point = lio_frontend->filter().get_x();
-
-            euler_cur = SO3ToEuler(state_point.rot);
-            pos_lid = state_point.pos + state_point.rot * state_point.offset_T_L_I; // lidar position in the world frame
-            geoQuat.x = state_point.rot.coeffs()[0];                                // current imu attitude quaternion in the world frame
-            geoQuat.y = state_point.rot.coeffs()[1];
-            geoQuat.z = state_point.rot.coeffs()[2];
-            geoQuat.w = state_point.rot.coeffs()[3];
-
-            getCurPose(state_point); // update transformTobeMapped
-            /*back end*/
-            // 1. compute the pose change between the current and previous frame; if it is too small, not a keyframe, otherwise a keyframe
-            // 2. add the lidar odometry, GPS and loop factors
-            // 3. run the factor graph optimisation
-            // 4. get the optimised pose and pose covariance of the current frame
-            // 5. publish the keyframe with its cloud and the corrected poses, correct the filter pose
-            saveKeyFramesAndFactor();
-            // update the poses of all variable nodes in the factor graph, i.e. all past keyframe poses, update the odometry path, rebuild the ikdtree
-            correctPoses();
+            // the published orientation is the one before the graph correction
+            euler_cur = SO3ToEuler(scan.updated.rot);
+            geoQuat.x = scan.updated.rot.coeffs()[0];
+            geoQuat.y = scan.updated.rot.coeffs()[1];
+            geoQuat.z = scan.updated.rot.coeffs()[2];
+            geoQuat.w = scan.updated.rot.coeffs()[3];
+            state_point = scan.state;
             /******* Publish odometry *******/
             publish_odometry(pubOdomAftMapped);
             /*** add the feature points to map kdtree ***/
-            lio_frontend->AddScanToMap(flg_EKF_inited);
+            estimator->AddScanToMap();
             /******* Publish points *******/
             if (path_en){
                 publish_path(pubPath);
@@ -1749,7 +1323,7 @@ int main(int argc, char **argv)
 
     fout_pre.close();
 
-    loop_closer.reset();    // stops the worker before the publishers it uses are released
+    estimator.reset();    // stops the worker before the publishers it uses are released
 
     // release the global ROS handles before shutdown (they would outlive main otherwise)
     pubHistoryKeyFrames.reset();
