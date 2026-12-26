@@ -53,6 +53,7 @@ public:
     void AddScanToMap(bool use_matches);
 
     Filter &filter() { return filter_; }                // predicted by ImuProcessor
+    const Filter &filter() const { return filter_; }
     const LocalMap &map() const { return map_; }
     const ScanCloud &scan() const { return *scan_; }    // last scan, downsampled, LiDAR frame
     int num_matches() const { return static_cast<int>(matches_.size()); }   // last evaluation

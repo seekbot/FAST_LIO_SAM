@@ -183,6 +183,7 @@ versions together.
 | 16 | keyframes and pose graph in the ROS-free core (P0.5 3.5) | done: core `KeyframeStore` (consistent snapshots, immutable clouds) with cloud transform and submap building, core `PoseGraph` (iSAM2, same factors, weights and updates as before), both with unit tests and used by the node; invalid GNSS input and invalid loops refused (D30, D31); GNSS stays optional. 3 of 3 replays: all estimator outputs IDENTICAL to `N_1`. GNSS build: one synthetic drive with the code before and after gives the same factors and outputs |
 | 17 | loop closure in the ROS-free core (P0.5 3.6) | done: one `LoopConstraint` type (keyframe numbers, relative pose, variance) with one validity rule, used for the loop queue and by `PoseGraph`; pose-to-matrix conversions written out in `float` (PCL's use a `float` or `double` `sin`, depending on include order); core `LoopCloser` (candidate search, ICP, loop queue, own worker) with unit tests, used by the node, which only logs and publishes; unusable parameters refused (D32). 4 of 4 replays: all estimator outputs IDENTICAL to `N_1`. ThreadSanitizer, two replays, the second with a save that inserts a loop: 0 races between the estimator and the loop worker |
 | 18 | saving in the ROS-free core (P0.5 3.7) | done: a save flushes pending loops, copies what it needs (`MapSnapshot`) and writes the files from the copy (core `SavePoses`, `SaveMap`, with unit tests). Still on the estimator thread until 3.9. Unusable requests refused, failed writes reported (D33, D34). 4 of 4 replays: all estimator outputs and saved files IDENTICAL to `N_1` |
+| 19 | estimator in the ROS-free core (P0.5 3.8) | in progress: core `Estimator` owns filter, local map, keyframes, pose graph and loop closer; one thread calls it, with unit tests. Not yet used by the node |
 
 **Differences from `ros1-ref` so far:**
 
@@ -303,8 +304,11 @@ intensities are not checked; validating them against real drivers is a future co
   changes between them. `/save_pose` and `/save_map` are separate calls: during live mapping a scan can be
   processed between them, so their files need not describe the same state. Nothing is saved at exit (U3); a
   future save on exit must call `flushPendingLoops()` first.
-- `filterGlobalMap.pcd` is written unfiltered, with only a PCL warning, if the map needs more than 2^31 voxels
-  (at 0.4 m about 1 km x 1 km x 140 m). Not observed.
+- `without_optimized_pose.txt` is not a FAST-LIO2-only trajectory, despite its name: it holds every 10th filter
+  pose after the graph correction, and the filter continues from each corrected pose. An independent baseline
+  needs a separate run without graph feedback.
+- `filterGlobalMap.pcd` is written unfiltered, with only a PCL warning, if the bounding box of the map has more
+  than 2^31 voxels, empty ones included (at 0.4 m about 1 km x 1 km x 140 m). A few far points are enough. Not observed.
 - After a save that inserts a loop, the filter keeps its velocity (world frame, so its direction is off by the
   correction rotation), gravity and covariance; this matches upstream's own correction at a loop keyframe.
   Continued mapping after such a save was checked in one replay (`smoke_loop_A`, 79 scans afterwards, finite,
