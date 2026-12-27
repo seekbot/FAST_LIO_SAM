@@ -61,7 +61,6 @@ private:
     Eigen::Vector3d mean_gyro_ = Eigen::Vector3d::Zero();   // [rad/s] at standstill
     ImuSample last_imu_;                    // last sample of the prev group
     std::optional<double> last_scan_end_;   // [s] empty until the first pred.
-    bool after_gap_{false};                 // the prev group was skipped
     std::vector<ImuPose> poses_;            // of the current scan, in time order
 };
 

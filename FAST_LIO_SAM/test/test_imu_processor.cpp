@@ -140,6 +140,41 @@ TEST_F(ImuProcessorTest, KnownMotionWithExtrinsicIsPredictedAndDeskewed) {
     }
 }
 
+// The last scan ends 1 ms before or after this one starts; no IMU sample in between
+TEST_F(ImuProcessorTest, PausesAndOverlapsBetweenScansAreDeskewed) {
+    motion_.move_start = kStart + 2 * kScanPeriod - (kPhase + 0.5) * kImuPeriod;
+    motion_.acc = Vector3d(0.5, 2.0, -1.0);
+    motion_.gyro = Vector3d(0.3, -0.2, 0.8);
+    const Filter initial = filter_;
+    for (const double duration : {0.099, 0.101}) {
+        filter_ = initial;
+        ImuProcessor processor(params_);
+        ScanCloud out;
+        double end = 0.0;
+        for (int k = 0; k <= 4; k++) {
+            MeasureGroup group = Group(k, 0);
+            end = group.lidar_beg_time + duration;
+            group.lidar_end_time = end;
+            for (double offset = 0.0002; offset < duration; offset += 0.002) {
+                const Vector3d p = ToLidar(landmark_, group.lidar_beg_time + offset);
+                ScanPoint point;
+                point.x = p.x();
+                point.y = p.y();
+                point.z = p.z();
+                point.curvature = 1000.0 * offset;
+                group.lidar->push_back(point);
+            }
+            processor.Process(group, filter_, out);
+        }
+        ASSERT_GE(out.size(), 50u);
+        const Vector3d expected = ToLidar(landmark_, end);
+        for (std::size_t i = 0; i < out.size(); i++) {
+            const Vector3d p(out.points[i].x, out.points[i].y, out.points[i].z);
+            EXPECT_LT((p - expected).norm(), 2e-3) << duration << " s, point " << i;
+        }
+    }
+}
+
 // Constant motion, so the averaged input across the gap is close to the truth
 TEST_F(ImuProcessorTest, GroupWithoutNewImuIsSkippedAndTheGapIsBridged) {
     motion_.move_start = kStart + 2 * kScanPeriod - (kPhase + 0.5) * kImuPeriod;

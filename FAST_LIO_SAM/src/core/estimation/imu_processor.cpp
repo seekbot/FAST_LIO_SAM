@@ -36,7 +36,6 @@ bool ImuProcessor::Process(const MeasureGroup &group, Filter &filter, ScanCloud 
     // Samples are in time order: if the last one is not newer, none is
     if (group.imu.empty() ||
         (last_scan_end_ && group.imu.back().time <= *last_scan_end_)) {
-        after_gap_ = initialized();
         return false;
     }
     if (!initialized()) {
@@ -80,13 +79,11 @@ void ImuProcessor::Initialize_(const MeasureGroup &group, Filter &filter) {
 // used for initialization.
 void ImuProcessor::Predict_(const MeasureGroup &group, Filter &filter) {
     state_ikfom state = filter.get_x();
-    // Without a gap the previous scan end counts as the scan start (upstream's convention)
     const double state_time = last_scan_end_.value_or(last_imu_.time);
-    const double offset_time = after_gap_ ? state_time - group.lidar_beg_time : 0.0;
-    after_gap_ = false;
     poses_.clear();
-    poses_.push_back({offset_time, Eigen::Vector3d::Zero(), Eigen::Vector3d::Zero(),
-                      state.vel, state.pos, state.rot.toRotationMatrix()});
+    poses_.push_back({state_time - group.lidar_beg_time, Eigen::Vector3d::Zero(),
+                      Eigen::Vector3d::Zero(), state.vel, state.pos,
+                      state.rot.toRotationMatrix()});
     input_ikfom input;
     ImuSample head = last_imu_;
     for (const ImuSample &tail : group.imu) {
@@ -130,7 +127,9 @@ void ImuProcessor::Deskew_(const state_ikfom &end_state, ScanCloud &cloud) const
     auto point = cloud.points.end() - 1;
     for (auto tail = poses_.end() - 1; tail != poses_.begin(); tail--) {
         const auto head = tail - 1;
-        for (; point->curvature / kMsPerS > head->offset_time; point--) {
+        // The first interval takes all points left, also those before it if the scans overlap
+        const bool first = head == poses_.begin();
+        for (; first || point->curvature / kMsPerS > head->offset_time; point--) {
             const double dt = point->curvature / kMsPerS - head->offset_time;
             const Eigen::Matrix3d rot(head->rot * Exp(tail->gyro, dt));
             const Eigen::Vector3d trans(head->pos + head->vel * dt +
