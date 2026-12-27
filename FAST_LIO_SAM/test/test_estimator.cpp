@@ -4,6 +4,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <thread>
 #include <vector>
@@ -309,13 +310,13 @@ TEST_F(EstimatorTest, SecondSaveChangesNothing) {
     }
 }
 
-// Upstream rule: the first correction leaves the local map as it is
-TEST_F(EstimatorTest, LocalMapIsRebuiltFromTheSecondCorrectionOn) {
+TEST_F(EstimatorTest, LocalMapIsRebuiltAtEveryCorrection) {
     reach_ = 2.8;
     for (const bool rebuild : {true, false}) {
         next_ = 0;
         EstimatorParams params = Params();
         params.rebuild_map = rebuild;
+        params.submap.voxel_size = 50.0f;       // for display, not for the local map
         Estimator estimator(params, Ignore);
         int corrections = 0;
         for (int i = 0; i < 80 && corrections < 3; i++) {
@@ -324,7 +325,7 @@ TEST_F(EstimatorTest, LocalMapIsRebuiltFromTheSecondCorrectionOn) {
             estimator.TakeSnapshot(flushed);
             if (flushed.corrected) {
                 corrections++;
-                ASSERT_EQ(flushed.rebuild.has_value(), rebuild && corrections > 1);
+                ASSERT_EQ(flushed.rebuild.has_value(), rebuild);
             }
             if (flushed.rebuild) {
                 EXPECT_GT(flushed.rebuild->submap_pts, 500u);
@@ -456,6 +457,15 @@ TEST(Estimator, RefusesUnusableLoopParameters) {
     EstimatorParams params = Params();
     params.loop.freq = 0.0f;
     EXPECT_THROW(Estimator(params, Ignore), std::invalid_argument);
+}
+
+TEST(Estimator, RefusesUnusableKeyframeSpacing) {
+    constexpr float kInf = std::numeric_limits<float>::infinity();
+    for (const float bad : {0.0f, -10.0f, kInf, std::numeric_limits<float>::quiet_NaN()}) {
+        EstimatorParams params = Params();
+        params.submap.keyframe_spacing = bad;
+        EXPECT_THROW(Estimator(params, Ignore), std::invalid_argument) << bad;
+    }
 }
 
 TEST_F(EstimatorTest, DestructionEndsTheWorker) {

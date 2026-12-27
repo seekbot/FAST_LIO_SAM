@@ -75,7 +75,7 @@ struct ScanOutput {
 // reads the keyframes and calls the observer, which must not use the estimator.
 class Estimator {
 public:
-    // Throws std::invalid_argument for unusable loop parameters
+    // Throws std::invalid_argument for unusable loop parameters or keyframe spacing
     Estimator(const EstimatorParams &params, LoopCloser::Observer observer);
 
     void Start() { loop_closer_.Start(); }      // the worker of the loop closer
@@ -97,7 +97,7 @@ public:
     const ScanCloud &downsampled() const { return frontend_.scan(); }   // the same, downsampled
     const Filter::cov &covariance() const { return frontend_.filter().get_P(); }
     PoseCloud KeyframePoses() const { return keyframes_.Snapshot().poses; }
-    ScanCloud::Ptr Submap() const;      // needs at least one keyframe
+    ScanCloud::Ptr Submap() const;      // for display; needs at least one keyframe
 
 private:
     void RequireScanInMap_() const;     // throws std::logic_error if AddScanToMap is missing
@@ -117,7 +117,6 @@ private:
     std::optional<double> first_scan_time_;         // [s]
     bool use_matches_{false};                       // when the current scan enters the map
     bool scan_waits_for_map_{false};                // between ProcessScan and AddScanToMap
-    bool corrected_before_{false};                  // the first correction does not rebuild the map
 
     PoseGraph graph_;
     std::deque<GnssMeasurement> gnss_;

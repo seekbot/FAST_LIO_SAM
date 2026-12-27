@@ -78,7 +78,7 @@ struct SubmapParams {
 };
 
 // World-frame map of the keyframes around the latest one; needs at least one keyframe.
-// The keyframe of a cell is the one at the mean index of all keyframes in the cell.
+// Each cell uses the keyframe nearest to the mean position of its keyframes within the radius.
 ScanCloud::Ptr BuildSubmap(const KeyframeSnapshot &keyframes, const Extrinsic &extrinsic,
                            const SubmapParams &params, int num_threads);
 

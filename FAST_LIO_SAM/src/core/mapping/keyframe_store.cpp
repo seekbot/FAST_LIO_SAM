@@ -1,6 +1,9 @@
 #include "fast_lio_sam/core/mapping/keyframe_store.hpp"
 
+#include <algorithm>
+#include <array>
 #include <cmath>
+#include <map>
 #include <stdexcept>
 
 #include <pcl/filters/voxel_grid.h>
@@ -10,17 +13,27 @@ namespace fast_lio_sam {
 namespace core {
 namespace {
 
-float Distance(const ScanPoint &a, const ScanPoint &b) {
-    return std::sqrt((a.x - b.x) * (a.x - b.x) +
-                     (a.y - b.y) * (a.y - b.y) +
-                     (a.z - b.z) * (a.z - b.z));
-}
-
 void Downsample(const ScanCloud::ConstPtr &cloud, const float voxel_size, ScanCloud &result) {
     pcl::VoxelGrid<ScanPoint> filter;
     filter.setLeafSize(voxel_size, voxel_size, voxel_size);
     filter.setInputCloud(cloud);
     filter.filter(result);
+}
+
+// The member nearest to the mean position of all members; the first one in a tie
+int NearestToMean(const ScanCloud &positions, const std::vector<int> &members) {
+    Eigen::Vector3f mean = Eigen::Vector3f::Zero();
+    for (const int idx : members) {
+        mean += positions[idx].getVector3fMap();
+    }
+    mean /= static_cast<float>(members.size());
+    const auto sq_dist = [&](const int idx) {
+        return (positions[idx].getVector3fMap() - mean).squaredNorm();
+    };
+    return *std::min_element(members.begin(), members.end(),
+        [&](const int a, const int b) {
+            return sq_dist(a) < sq_dist(b);
+    });
 }
 
 }  // namespace
@@ -157,27 +170,25 @@ ScanCloud::Ptr TransformCloud(const ScanCloud &cloud, const PosePoint &pose,
 
 ScanCloud::Ptr BuildSubmap(const KeyframeSnapshot &keyframes, const Extrinsic &extrinsic,
                            const SubmapParams &params, const int num_threads) {
-    // keyframes within the radius, thinned to one position per cell
     const ScanCloud::Ptr positions = Positions(keyframes.poses);
-    const ScanPoint latest = positions->back();
     std::vector<int> indices;
     std::vector<float> sq_dist;
     pcl::KdTreeFLANN<ScanPoint> tree;
     tree.setInputCloud(positions);
-    tree.radiusSearch(latest, params.radius, indices, sq_dist, 0);
-    ScanCloud::Ptr nearby(new ScanCloud());
+    tree.radiusSearch(positions->back(), params.radius, indices, sq_dist, 0);
+    std::sort(indices.begin(), indices.end());
+
+    // keyframes within the radius by cell; key: z, y, x
+    std::map<std::array<float, 3>, std::vector<int>> cells;
     for (const int index : indices) {
-        nearby->push_back((*positions)[index]);
+        const Eigen::Vector3f cell = (*positions)[index].getVector3fMap() / params.keyframe_spacing;
+        cells[{std::floor(cell.z()), std::floor(cell.y()),
+               std::floor(cell.x())}].push_back(index);
     }
-    ScanCloud cells;
-    Downsample(nearby, params.keyframe_spacing, cells);
 
     ScanCloud::Ptr dense(new ScanCloud());
-    for (const ScanPoint &cell : cells) {
-        if (Distance(cell, latest) > params.radius) {
-            continue;
-        }
-        const int index = static_cast<int>(cell.intensity);     // mean index of the cell
+    for (const auto &[cell, members] : cells) {
+        const int index = NearestToMean(*positions, members);
         *dense += *TransformCloud(*keyframes.clouds[index], keyframes.poses[index],
                                   extrinsic, num_threads);
     }

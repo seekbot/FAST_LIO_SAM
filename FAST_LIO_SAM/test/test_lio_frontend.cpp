@@ -131,6 +131,25 @@ TEST_F(LioFrontendTest, AddsTheScanAtTheCorrectedPose) {
     EXPECT_NEAR(max_x, 60.2, 0.001);    // the wall at x = 10.2 m, now 50 m further
 }
 
+// The neighbours found in the old map must not keep points out of the new one
+TEST_F(LioFrontendTest, RebuiltMapGetsTheWholeScan) {
+    LioFrontend frontend{LioFrontendParams()};
+    Predict(frontend, Vector3d::Zero(), Matrix3d::Identity());
+    // below 1500 points: a larger tree is balanced on its own thread, NumPoints is then -1
+    const ScanCloud::Ptr scan = Scan(Vector3d::Zero(), Matrix3d::Identity(), 1.0);
+    ASSERT_EQ(frontend.ProcessScan(scan), ScanResult::kMapStarted);
+    const int whole_map = frontend.map().NumPoints();
+    ASSERT_EQ(frontend.ProcessScan(scan), ScanResult::kUpdated);
+    ScanPoints few(10);
+    for (std::size_t i = 0; i < few.size(); i++) {
+        few[i].x = 100.0f + i;
+    }
+    frontend.RebuildMap(few);
+    ASSERT_EQ(frontend.map().NumPoints(), 10);
+    frontend.AddScanToMap(true);
+    EXPECT_GT(frontend.map().NumPoints() - 10, 0.9 * whole_map);    // without the 10 points
+}
+
 // Upstream used fixed arrays for 100,000 points
 TEST_F(LioFrontendTest, HandlesMoreThan100000Points) {
     LioFrontendParams params;

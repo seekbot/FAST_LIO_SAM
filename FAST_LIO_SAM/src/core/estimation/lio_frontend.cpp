@@ -89,6 +89,13 @@ void LioFrontend::CorrectPose(const Eigen::Vector3d &pos, const Eigen::Quaternio
     filter_.change_x(state);
 }
 
+void LioFrontend::RebuildMap(const ScanPoints &points) {
+    map_.Rebuild(points);
+    for (ScanPoints &nearest : nearest_) {
+        nearest.clear();    // points of the old map
+    }
+}
+
 void LioFrontend::AddScanToMap(const bool use_matches) {
     const state_ikfom state = filter_.get_x();
     ScanPoints world;

@@ -214,10 +214,11 @@ TEST(TransformCloud, AppliesExtrinsicThenPose) {
     EXPECT_EQ((*world)[0].intensity, 7.0f);
 }
 
-TEST(BuildSubmap, UsesTheMeanIndexOfEachCellWithinTheRadius) {
+// The path leaves the first cell and returns: the mean index of that cell (4) is in the next one
+TEST(BuildSubmap, UsesTheNearestKeyframeOfEachCellWithinTheRadius) {
     KeyframeStore store;
-    // index 0 is out of range; 1, 2 and 3 share a cell; 4 is alone in the next one
-    for (const float x : {-100.0f, 1.0f, 2.0f, 3.0f, 11.0f}) {
+    // index 0 is out of range; 1, 5 and 6 share a cell; 2, 3 and 4 share the next one
+    for (const float x : {-100.0f, 1.0f, 11.0f, 12.0f, 13.0f, 3.0f, 4.0f}) {
         const float index = static_cast<float>(store.size());
         store.Publish(Pose(x, 1.0f, 1.0f), OnePoint(0.0f, 0.0f, 5.0f * index), {}, {});
     }
@@ -225,10 +226,44 @@ TEST(BuildSubmap, UsesTheMeanIndexOfEachCellWithinTheRadius) {
     params.radius = 50.0f;
     const ScanCloud::Ptr submap = BuildSubmap(store.Snapshot(), {}, params, 1);
     ASSERT_EQ(submap->size(), 2u);
-    EXPECT_FLOAT_EQ((*submap)[0].x, 2.0f);
-    EXPECT_FLOAT_EQ((*submap)[0].z, 11.0f);
-    EXPECT_FLOAT_EQ((*submap)[1].x, 11.0f);
-    EXPECT_FLOAT_EQ((*submap)[1].z, 21.0f);
+    EXPECT_FLOAT_EQ((*submap)[0].x, 12.0f);     // index 3
+    EXPECT_FLOAT_EQ((*submap)[0].z, 16.0f);
+    EXPECT_FLOAT_EQ((*submap)[1].x, 3.0f);      // index 5
+    EXPECT_FLOAT_EQ((*submap)[1].z, 26.0f);
+}
+
+// The mean of the first cell is (9, 4): 2 m from (9, 2), 1.5 m from the keyframe of the next cell
+TEST(BuildSubmap, UsesNoKeyframeOfAnotherCell) {
+    KeyframeStore store;
+    const std::vector<Eigen::Vector2f> positions{{9.0f, 1.0f}, {9.0f, 2.0f}, {9.0f, 9.0f},
+                                                 {10.5f, 4.0f}};
+    for (const Eigen::Vector2f &p : positions) {
+        store.Publish(Pose(p.x(), p.y(), 1.0f), OnePoint(0.0f, 0.0f, 0.0f), {}, {});
+    }
+    const ScanCloud::Ptr submap = BuildSubmap(store.Snapshot(), {}, SubmapParams(), 1);
+    ASSERT_EQ(submap->size(), 2u);
+    EXPECT_FLOAT_EQ((*submap)[0].x, 9.0f);
+    EXPECT_FLOAT_EQ((*submap)[0].y, 2.0f);
+    EXPECT_FLOAT_EQ((*submap)[1].x, 10.5f);
+    EXPECT_FLOAT_EQ((*submap)[1].y, 4.0f);
+}
+
+// (-49.9, 5) is out of range but nearest to the mean (-49, 5) of the others in its cell. These
+// are equally far from the mean: the lower index is used, although the other one is nearer to
+// the latest keyframe.
+TEST(BuildSubmap, UsesNoKeyframeOutOfRangeAndTheLowerIndexInATie) {
+    KeyframeStore store;
+    const std::vector<Eigen::Vector2f> positions{{-49.0f, 9.0f}, {-49.0f, 1.0f}, {-49.9f, 5.0f},
+                                                 {0.0f, 0.0f}};
+    for (const Eigen::Vector2f &p : positions) {
+        store.Publish(Pose(p.x(), p.y(), 1.0f), OnePoint(0.0f, 0.0f, 0.0f), {}, {});
+    }
+    SubmapParams params;
+    params.radius = 50.0f;
+    const ScanCloud::Ptr submap = BuildSubmap(store.Snapshot(), {}, params, 1);
+    ASSERT_EQ(submap->size(), 2u);
+    EXPECT_FLOAT_EQ((*submap)[1].x, -49.0f);    // [0] is the latest keyframe
+    EXPECT_FLOAT_EQ((*submap)[1].y, 9.0f);
 }
 
 }  // namespace

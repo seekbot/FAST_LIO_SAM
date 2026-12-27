@@ -42,7 +42,7 @@ public:
             scan_in_map;
     };
 
-    // Throws std::invalid_argument for unusable loop parameters
+    // Throws std::invalid_argument for unusable loop parameters or keyframe spacing
     EstimatorWorker(const EstimatorParams &params, LoopCloser::Observer observer);
     ~EstimatorWorker() { Stop(); }      // no other call may be running
 

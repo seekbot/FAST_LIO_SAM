@@ -46,7 +46,8 @@ public:
     // Replaces the pose of the filter; its covariance stays as it is
     void CorrectPose(const Eigen::Vector3d &pos, const Eigen::Quaterniond &rot);
 
-    void RebuildMap(const ScanPoints &points) { map_.Rebuild(points); }  // world frame
+    // points: world frame. AddScanToMap then adds the whole last scan.
+    void RebuildMap(const ScanPoints &points);
 
     // Adds the last scan at the current pose. use_matches: drop points that the map already
     // covers, judged by the map points found in ProcessScan

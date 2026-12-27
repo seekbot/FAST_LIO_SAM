@@ -62,7 +62,12 @@ Estimator::Estimator(const EstimatorParams &params, LoopCloser::Observer observe
     : params_(params),
       imu_(params.imu),
       frontend_(params.frontend),
-      loop_closer_(params.loop, keyframes_, std::move(observer)) {}
+      loop_closer_(params.loop, keyframes_, std::move(observer)) {
+    const float spacing = params_.submap.keyframe_spacing;
+    if (!std::isfinite(spacing) || spacing <= 0.0f) {
+        throw std::invalid_argument("submap: keyframe spacing must be finite and above 0");
+    }
+}
 
 ScanOutput Estimator::ProcessScan(const MeasureGroup &group) {
     RequireScanInMap_();
@@ -270,12 +275,16 @@ void Estimator::FlushLoops_(GraphUpdate &update) {
 }
 
 void Estimator::RebuildMap_(GraphUpdate &update) {
-    if (params_.rebuild_map && corrected_before_) {
-        const ScanCloud::Ptr submap = Submap();
-        frontend_.RebuildMap(submap->points);
-        update.rebuild = GraphUpdate::Rebuild{submap->size(), frontend_.map().NumPoints()};
+    if (!params_.rebuild_map) {
+        return;
     }
-    corrected_before_ = true;
+    SubmapParams params = params_.submap;
+    params.voxel_size = params_.frontend.map.voxel_size;    // for matching, not for display
+    const ScanCloud::Ptr submap =
+        BuildSubmap(keyframes_.Snapshot(), Extrinsic_(),
+                    params, params_.num_threads);
+    frontend_.RebuildMap(submap->points);
+    update.rebuild = GraphUpdate::Rebuild{submap->size(), frontend_.map().NumPoints()};
 }
 
 ScanCloud::Ptr Estimator::Submap() const {
