@@ -108,12 +108,14 @@ set_source_files_properties(src/core/mapping/loop_closer.cpp
 set_target_properties(fast_lio_sam_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_link_libraries(fast_lio_sam_core ikd_Tree gtsam)
 
-# ROS message conversion
+# ROS node, parameters and message conversion
+rosidl_get_typesupport_target(cpp_typesupport_target ${PROJECT_NAME} rosidl_typesupport_cpp)
 add_library(fast_lio_sam_ros STATIC
   src/ros/lidar_conversion.cpp
   src/ros/message_conversion.cpp
   src/ros/parameters.cpp
   src/ros/visualization.cpp
+  src/ros/laser_mapping_node.cpp
 )
 target_compile_options(fast_lio_sam_ros PRIVATE -Wall -Wextra -Wpedantic)
 set_target_properties(fast_lio_sam_ros PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -126,13 +128,17 @@ target_link_libraries(fast_lio_sam_ros
   ${nav_msgs_TARGETS}
   ${visualization_msgs_TARGETS}
   tf2::tf2
+  tf2_ros::tf2_ros
+  tf2_geometry_msgs::tf2_geometry_msgs
+  "${cpp_typesupport_target}"
 )
 if(FAST_LIO_SAM_GNSS)
   target_compile_definitions(fast_lio_sam_ros PUBLIC FAST_LIO_SAM_GNSS)
+  target_include_directories(fast_lio_sam_ros PRIVATE src)   # GNSS_Processing.hpp
+  target_link_libraries(fast_lio_sam_ros ${GeographicLib_LIBRARIES})
 endif()
 
 add_executable(fastlio_sam_mapping src/laserMapping.cpp)
-rosidl_get_typesupport_target(cpp_typesupport_target ${PROJECT_NAME} rosidl_typesupport_cpp)
 target_link_libraries(fastlio_sam_mapping
   ${PCL_LIBRARIES}
   ikd_Tree
