@@ -156,7 +156,7 @@ flowchart LR
 | State | Thread |
 |---|---|
 | filter, local map, pose graph, keyframes, waiting GNSS factors | estimator thread; the `EstimatorWorker` owns the `Estimator`, the node sees it only as `const` inside the hooks |
-| last state, paths, `mat_pre.txt`, clouds for `scans.pcd` | estimator thread (hooks); the main thread only after `EstimatorWorker::Stop` |
+| last state, paths, `mat_pre.txt` | estimator thread (hooks of `LaserMappingNode`) |
 | message checks, GNSS origin and conversion, file writing | main thread: executor with callbacks and services |
 | waiting measurements, save requests, stop flag | all, under the one mutex of the `EstimatorWorker`; never held while estimating, publishing or writing |
 | candidate search and ICP | loop worker, on copies |
@@ -199,7 +199,7 @@ versions together.
 | 18 | saving in the ROS-free core (P0.5 3.7) | done: a save flushes pending loops, copies what it needs (`MapSnapshot`) and writes the files from the copy (core `SavePoses`, `SaveMap`, with unit tests). Still on the estimator thread until 3.9. Unusable requests refused, failed writes reported (D33, D34). 4 of 4 replays: all estimator outputs and saved files IDENTICAL to `N_1` |
 | 19 | estimator in the ROS-free core (P0.5 3.8) | done: core `Estimator` owns filter, local map, keyframes, pose graph and loop closer, with unit tests; called from the main thread until 3.9, once to process a scan and once to add it to the map. 4 of 4 replays: all estimator outputs and saved files IDENTICAL to `N_1`; one GNSS drive equal to the one of 3.5 |
 | 20 | estimator thread (P0.5 3.9) | done: core `MeasurementBuffer` (scans, IMU samples and GNSS positions until a scan is complete) and `EstimatorWorker` (owns the estimator and its thread; a waiting save can be cancelled, a begun one is always finished), both with unit tests and used by the node (D36–D40). 4 of 4 replays: all estimator outputs and saved files IDENTICAL to `N_1`, also with a save in the middle of the drive, whose map holds exactly the keyframes of that moment. The six loop insertions (keyframes, relative pose, weights) equal those of P0.5 2.7 bit by bit; one GNSS drive equal to the one of 3.5. ThreadSanitizer, one replay with two saves: 0 races between executor, estimator and loop worker. 10 startup, 13 save and 8 shutdown cases pass (exit within 0.1 s) |
-| 21 | node class and parameters (P0.5 3.10) | in progress: `ros/parameters` declares all parameters with upstream's names and defaults and fills the core structs, `ros/visualization` builds paths, loop markers and clouds as messages, both with unit tests; the class `LaserMappingNode` holds topics, services, TF and logging, compiled but not used by the program yet |
+| 21 | node class and parameters (P0.5 3.10) | done: `LaserMappingNode` holds topics, services, TF and logging; `ros/parameters` declares the 44 remaining parameters with upstream's names and defaults, `ros/visualization` builds paths, markers and clouds as messages, both with unit tests; `laserMapping.cpp` is only `main` (D41–D43). 4 of 4 replays: all estimator outputs and saved files IDENTICAL to `N_1`; all other published topics equal to those of the 3.9 node under the same subscriptions; one GNSS drive equal to the one of 3.5; 16 startup, 13 save and 8 shutdown cases pass |
 
 **Differences from `ros1-ref` so far:**
 
@@ -245,6 +245,9 @@ versions together.
 | D38 | a save that the estimator has not begun within 20 s, or before shutdown, is refused: error in the log, `success: False`, nothing flushed or written. A begun save is always finished | the services now wait for another thread |
 | D39 | **bug fix:** when the LiDAR time goes back, waiting scans are dropped together with their times, and the mean scan duration starts again | before, every later scan got the time of an older one. Not full support of a clock reset: filter and graph keep their state |
 | D40 | **bug fix:** `SIGTERM` ends the node like `SIGINT` | it aborted the node (exit 134): the rate of the main loop throws once rclcpp has shut down |
+| D41 | **parameters removed**, without effect before: `map_file_path`, `common.time_sync_en`, `filter_size_corner`, `mapping.fov_degree`, `odometrySurfLeafSize`, `mappingCornerLeafSize`, `z_tollerance`, `rotation_tollerance`, `mappingProcessInterval`, `surroundingKeyframeDensity`, `surroundingKeyframeSearchRadius`, `surroundingKeyframeSize`, `useImuHeadingInitialization`, `savePCD`, `feature_extract_enable`, `runtime_pos_log_enable` | ROS 2 ignores such keys in old configuration files without a message. The last two still stop the node if a configuration enables them |
+| D42 | **feature removed:** `pcd_save.*` and `PCD/scans.pcd`. An enabled `pcd_save.pcd_save_en` gives a warning | it kept every scan in memory until the end (about 85 MB for the 40 s bag). Keyframe clouds and trajectories are still kept and grow with the drive. `/save_map` gives the map |
+| D43 | the always empty files `mat_out.txt`, `dbg.txt`, `pos_log.txt` and `imu.txt` in `Log/` are no longer created; shorter log messages when saving | `mat_pre.txt` stays, the replay tools need it |
 
 Build settings are otherwise upstream's: its `CMAKE_BUILD_TYPE "Realese"` matches no build type, so
 the code is compiled with `-O3` and without `NDEBUG` whatever colcon passes, as in ROS 1.
@@ -284,6 +287,10 @@ receiver is not measured. What to know before using it (upstream behaviour unles
 - `useImuHeadingInitialization` is declared but not used.
 - **Threads:** the callback checks and converts a position and hands it to the `EstimatorWorker`. Estimator, `/gnss_path` and
   `gnss_pose.txt` get the positions in the same order. A position counts for a scan if it arrives before that scan is taken.
+
+**Namespaces:** the topics that the node publishes and its services follow the namespace of the node (from 3.10); without one the
+names are as before. The sensor topics are absolute by default and in `husky_sim.yaml`; the frames `camera_init` and `body` and the
+file `Log/mat_pre.txt` are fixed. Several robots at once are therefore not supported yet (P0.6 of the parent project).
 
 **Replay tools** (inside the container, workspace sourced):
 

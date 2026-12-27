@@ -139,28 +139,8 @@ if(FAST_LIO_SAM_GNSS)
 endif()
 
 add_executable(fastlio_sam_mapping src/laserMapping.cpp)
-target_link_libraries(fastlio_sam_mapping
-  ${PCL_LIBRARIES}
-  ikd_Tree
-  fast_lio_sam_ros
-  fast_lio_sam_core
-  gtsam
-  "${cpp_typesupport_target}"
-  rclcpp::rclcpp
-  ${std_msgs_TARGETS}
-  ${geometry_msgs_TARGETS}
-  ${nav_msgs_TARGETS}
-  ${sensor_msgs_TARGETS}
-  ${visualization_msgs_TARGETS}
-  tf2::tf2
-  tf2_ros::tf2_ros
-  tf2_geometry_msgs::tf2_geometry_msgs
-  pcl_conversions::pcl_conversions
-)
-if(FAST_LIO_SAM_GNSS)
-  target_compile_definitions(fastlio_sam_mapping PRIVATE FAST_LIO_SAM_GNSS)
-  target_link_libraries(fastlio_sam_mapping ${GeographicLib_LIBRARIES})
-endif()
+target_compile_options(fastlio_sam_mapping PRIVATE -Wall -Wextra -Wpedantic)
+target_link_libraries(fastlio_sam_mapping fast_lio_sam_ros ${PCL_LIBRARIES})
 
 install(TARGETS fastlio_sam_mapping DESTINATION lib/${PROJECT_NAME})
 install(TARGETS ikd_Tree LIBRARY DESTINATION lib)
