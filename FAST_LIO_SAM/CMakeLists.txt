@@ -113,6 +113,7 @@ add_library(fast_lio_sam_ros STATIC
   src/ros/lidar_conversion.cpp
   src/ros/message_conversion.cpp
   src/ros/parameters.cpp
+  src/ros/visualization.cpp
 )
 target_compile_options(fast_lio_sam_ros PRIVATE -Wall -Wextra -Wpedantic)
 set_target_properties(fast_lio_sam_ros PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -121,6 +122,10 @@ target_link_libraries(fast_lio_sam_ros
   ${sensor_msgs_TARGETS}
   pcl_conversions::pcl_conversions
   rclcpp::rclcpp
+  ${geometry_msgs_TARGETS}
+  ${nav_msgs_TARGETS}
+  ${visualization_msgs_TARGETS}
+  tf2::tf2
 )
 if(FAST_LIO_SAM_GNSS)
   target_compile_definitions(fast_lio_sam_ros PUBLIC FAST_LIO_SAM_GNSS)
@@ -201,6 +206,9 @@ if(BUILD_TESTING)
 
   ament_add_gtest(test_parameters test/test_parameters.cpp)
   target_link_libraries(test_parameters fast_lio_sam_ros ${PCL_LIBRARIES})
+
+  ament_add_gtest(test_visualization test/test_visualization.cpp)
+  target_link_libraries(test_visualization fast_lio_sam_ros ${PCL_LIBRARIES})
 endif()
 
 ament_package()
