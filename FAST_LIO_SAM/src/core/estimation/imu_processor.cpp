@@ -146,7 +146,7 @@ void ImuProcessor::Deskew_(const state_ikfom &end_state, ScanCloud &cloud) const
             point->y = p_end(1);
             point->z = p_end(2);
             if (point == cloud.points.begin()) {
-                break;  // known defect: ends only this loop, see README
+                return;     // each point is moved once
             }
         }
     }

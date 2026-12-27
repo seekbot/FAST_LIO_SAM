@@ -187,9 +187,8 @@ TEST_F(ImuProcessorTest, GroupWithoutNewImuIsSkippedAndTheGapIsBridged) {
     }
 }
 
-// Known defect inherited from upstream (README, Known issues); enable together with its fix.
 // No points in the first part of the scan: the earliest point must still be moved only once.
-TEST_F(ImuProcessorTest, DISABLED_EarliestPointIsMovedOnce) {
+TEST_F(ImuProcessorTest, EarliestPointIsMovedOnce) {
     motion_.move_start = kStart + 2 * kScanPeriod - (kPhase + 0.5) * kImuPeriod;
     motion_.acc = Vector3d(0.5, 2.0, -1.0);
     motion_.gyro = Vector3d(0.3, -0.2, 0.8);

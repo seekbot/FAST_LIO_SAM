@@ -248,6 +248,7 @@ versions together.
 | D41 | **parameters removed**, without effect before: `map_file_path`, `common.time_sync_en`, `filter_size_corner`, `mapping.fov_degree`, `odometrySurfLeafSize`, `mappingCornerLeafSize`, `z_tollerance`, `rotation_tollerance`, `mappingProcessInterval`, `surroundingKeyframeDensity`, `surroundingKeyframeSearchRadius`, `surroundingKeyframeSize`, `useImuHeadingInitialization`, `savePCD`, `feature_extract_enable`, `runtime_pos_log_enable` | ROS 2 ignores such keys in old configuration files without a message. The last two still stop the node if a configuration enables them |
 | D42 | **feature removed:** `pcd_save.*` and `PCD/scans.pcd`. An enabled `pcd_save.pcd_save_en` gives a warning | it kept every scan in memory until the end (about 85 MB for the 40 s bag). Keyframe clouds and trajectories are still kept and grow with the drive. `/save_map` gives the map |
 | D43 | the always empty files `mat_out.txt`, `dbg.txt`, `pos_log.txt` and `imu.txt` in `Log/` are no longer created; shorter log messages when saving | `mat_pre.txt` stays, the replay tools need it |
+| D44 | **bug fix:** deskewing moves the earliest point of a scan once | `break` ended only the inner loop, so that point was moved again for every earlier IMU interval (3.3 m error in the unit test; 406 of 407 scans of `smoke_loop_A` affected). **From here on the outputs differ from `N_1`**; all estimator outputs equal the run of P0.5 3.3 with the same fix bit by bit, with the same six loops, 405 outputs and 38 keyframes as `N_1`. New reference runs: `D_1`–`D_3` |
 
 Build settings are otherwise upstream's: its `CMAKE_BUILD_TYPE "Realese"` matches no build type, so
 the code is compiled with `-O3` and without `NDEBUG` whatever colcon passes, as in ROS 1.
@@ -351,14 +352,6 @@ intensities are not checked; validating them against real drivers is a future co
   no step outside the reference's spread). Repeated saves during mapping and live Gazebo operation are not
   validated.
 - The flush for a save runs on the estimator thread between two scans, whichever thread the services use (from 3.9).
-- **Deskewing moves the earliest point of a scan several times** (upstream defect, kept for now). When the loop
-  over the points reaches the earliest one, `break` ends only the inner loop, so the outer loop moves that point
-  again for every earlier IMU interval.
-  - **Affected:** one point per scan, when the earliest point lies after the first IMU interval. Measured on
-    the snapshot data of `smoke_loop_A`: 406 of 407 scans.
-  - **Size:** 3.3 m error of that point in a synthetic test with known motion.
-  - **Fix:** `return` instead of `break`. It changes the regression outputs, so it is a separate behaviour change,
-    made before the snapshot LiDAR mode is added (P0.5 3.13).
 - **Planes through the world origin** cannot be represented by the plane fit (upstream's `n·x + d = 0` divided by `d`). They
   are usually refused, but a plane with a wrong normal can pass the 0.1 m check: five floor points at z = 0 in a
   10 cm wide strip at x = 10 m are accepted as a wall. Kept as in upstream; frequency not measured.
