@@ -142,14 +142,28 @@ flowchart LR
 ```
 
 - **Preprocessing runs in the LiDAR callback**, before buffering. The estimator receives filtered scans
-  and never includes `preprocessing/`. Until 3.9 this is `standard_pcl_cbk` with `lidar_buffer` and
-  `sync_packages` in `laserMapping.cpp`, and the `Estimator` runs on the same (main) thread.
+  and never includes `preprocessing/`.
 - **IMU processing is part of the filter** (`estimation/`): it runs the prediction step, and deskewing uses
   the predicted poses.
 - **Corrections go through the `Estimator`:** the pose graph returns corrected poses; the estimator hands
   them to the keyframes, the filter and the local map. Only the estimator thread writes this state.
 - **Saving:** pending loops are flushed and the snapshot is taken on the estimator thread, in order with the
   scans; files are written from the immutable snapshot outside every estimator lock.
+
+**Who uses what** (from 3.9):
+
+| State | Thread |
+|---|---|
+| filter, local map, pose graph, keyframes, waiting GNSS factors | estimator thread; the `EstimatorWorker` owns the `Estimator`, the node sees it only as `const` inside the hooks |
+| last state, paths, `mat_pre.txt`, clouds for `scans.pcd` | estimator thread (hooks); the main thread only after `EstimatorWorker::Stop` |
+| message checks, GNSS origin and conversion, file writing | main thread: executor with callbacks and services |
+| waiting measurements, save requests, stop flag | all, under the one mutex of the `EstimatorWorker`; never held while estimating, publishing or writing |
+| candidate search and ICP | loop worker, on copies |
+
+- **During a save** the estimator goes on with the measurements that are already buffered. New messages wait in the
+  middleware until the files are written, because the services share the executor with the sensor callbacks (until 3.11).
+- **At shutdown** the scan in progress is finished, buffered measurements are dropped, a save that has not begun is
+  refused, and one that has begun still writes its files.
 
 ## ROS 2 port (branch `ros2`, in progress)
 
@@ -182,8 +196,8 @@ versions together.
 | 16 | keyframes and pose graph in the ROS-free core (P0.5 3.5) | done: core `KeyframeStore` (consistent snapshots, immutable clouds) with cloud transform and submap building, core `PoseGraph` (iSAM2, same factors, weights and updates as before), both with unit tests and used by the node; invalid GNSS input and invalid loops refused (D30, D31); GNSS stays optional. 3 of 3 replays: all estimator outputs IDENTICAL to `N_1`. GNSS build: one synthetic drive with the code before and after gives the same factors and outputs |
 | 17 | loop closure in the ROS-free core (P0.5 3.6) | done: one `LoopConstraint` type (keyframe numbers, relative pose, variance) with one validity rule, used for the loop queue and by `PoseGraph`; pose-to-matrix conversions written out in `float` (PCL's use a `float` or `double` `sin`, depending on include order); core `LoopCloser` (candidate search, ICP, loop queue, own worker) with unit tests, used by the node, which only logs and publishes; unusable parameters refused (D32). 4 of 4 replays: all estimator outputs IDENTICAL to `N_1`. ThreadSanitizer, two replays, the second with a save that inserts a loop: 0 races between the estimator and the loop worker |
 | 18 | saving in the ROS-free core (P0.5 3.7) | done: a save flushes pending loops, copies what it needs (`MapSnapshot`) and writes the files from the copy (core `SavePoses`, `SaveMap`, with unit tests). Still on the estimator thread until 3.9. Unusable requests refused, failed writes reported (D33, D34). 4 of 4 replays: all estimator outputs and saved files IDENTICAL to `N_1` |
-| 19 | estimator in the ROS-free core (P0.5 3.8) | done: core `Estimator` owns filter, local map, keyframes, pose graph and loop closer, with unit tests; the node calls it from the main thread, once to process a scan and once to add it to the map. 4 of 4 replays: all estimator outputs and saved files IDENTICAL to `N_1`; one GNSS drive equal to the one of 3.5 |
-| 20 | estimator thread (P0.5 3.9) | in progress: core `MeasurementBuffer` (scans, IMU samples and GNSS positions until a scan is complete) and `EstimatorWorker` (owns the estimator and its thread; a waiting save can be cancelled, a begun one is always finished), both with unit tests, not used by the node yet |
+| 19 | estimator in the ROS-free core (P0.5 3.8) | done: core `Estimator` owns filter, local map, keyframes, pose graph and loop closer, with unit tests; called from the main thread until 3.9, once to process a scan and once to add it to the map. 4 of 4 replays: all estimator outputs and saved files IDENTICAL to `N_1`; one GNSS drive equal to the one of 3.5 |
+| 20 | estimator thread (P0.5 3.9) | in progress: core `MeasurementBuffer` (scans, IMU samples and GNSS positions until a scan is complete) and `EstimatorWorker` (owns the estimator and its thread; a waiting save can be cancelled, a begun one is always finished), both with unit tests and used by the node (D36–D40). 1 replay: all estimator outputs and saved files IDENTICAL to `N_1`; 10 startup, 13 save and 8 shutdown cases pass (exit within 0.1 s). Still to run: more replays, a save during the drive, GNSS, loop insertions, ThreadSanitizer |
 
 **Differences from `ros1-ref` so far:**
 
@@ -224,6 +238,11 @@ versions together.
 | D32 | **invalid input:** with loop closure enabled, the node stops at startup with exit 1 unless `loopClosureFrequency` and `mappingSurfLeafSize` are finite and above 0, the clock can represent the resulting period, and `historyKeyframeSearchNum` is not negative | such values gave an unusable worker period, voxel grid or an always empty submap. 10 of 10 startup cases. Valid configurations are unchanged |
 | D33 | **invalid input:** `/save_map` is refused (error in the log, `success: False`) if the voxel size it would use is not finite or below 0.01 m, the supported minimum. This covers the requested `resolution` and, for 0, `mappingSurfLeafSize`. Both services are refused if `HOME` is not set. Checked before pending loops are flushed or a file is opened | undefined behaviour in PCL's voxel filter and in the path before |
 | D34 | **failed saves:** a file that cannot be opened, written or closed gives one error in the log and `success: False`; the node goes on. Files written before stay. The line counting clouds during a map save is gone | `/save_map` ended the node with an uncaught exception, `/save_pose` did not notice failed writes |
+| D36 | the signal handler only stores the signal in lock-free atomics; the main loop logs `catch sig` | the signal can interrupt any thread, also one that is logging or allocating |
+| D37 | `map_global_optimized` is stamped with the last processed scan | before: the last scan looked at, which could still wait for IMU data |
+| D38 | a save that the estimator has not begun within 20 s, or before shutdown, is refused: error in the log, `success: False`, nothing flushed or written. A begun save is always finished | the services now wait for another thread |
+| D39 | **bug fix:** when the LiDAR time goes back, waiting scans are dropped together with their times, and the mean scan duration starts again | before, every later scan got the time of an older one. Not full support of a clock reset: filter and graph keep their state |
+| D40 | **bug fix:** `SIGTERM` ends the node like `SIGINT` | it aborted the node (exit 134): the rate of the main loop throws once rclcpp has shut down |
 
 Build settings are otherwise upstream's: its `CMAKE_BUILD_TYPE "Realese"` matches no build type, so
 the code is compiled with `-O3` and without `NDEBUG` whatever colcon passes, as in ROS 1.
@@ -261,7 +280,8 @@ receiver is not measured. What to know before using it (upstream behaviour unles
 - `mapping.extrinT_Gnss2Lidar` and `mapping.extrinR_Gnss2Lidar` align the GNSS frame (north, east, down) with the map frame. They are not the
   lever arm of the antenna. Covariances are not rotated.
 - `useImuHeadingInitialization` is declared but not used.
-- The GNSS callback calls `Estimator::AddGnss` directly. Safe while callbacks and estimator share one thread.
+- **Threads:** the callback checks and converts a position and hands it to the `EstimatorWorker`. Estimator, `/gnss_path` and
+  `gnss_pose.txt` get the positions in the same order. A position counts for a scan if it arrives before that scan is taken.
 
 **Replay tools** (inside the container, workspace sourced):
 
@@ -321,8 +341,7 @@ intensities are not checked; validating them against real drivers is a future co
   Continued mapping after such a save was checked in one replay (`smoke_loop_A`, 79 scans afterwards, finite,
   no step outside the reference's spread). Repeated saves during mapping and live Gazebo operation are not
   validated.
-- The flush relies on the services running in the main thread between scans (single-threaded executor, D6).
-  A multi-threaded executor must keep that serialisation or give the flush another owner.
+- The flush for a save runs on the estimator thread between two scans, whichever thread the services use (from 3.9).
 - **Deskewing moves the earliest point of a scan several times** (upstream defect, kept for now). When the loop
   over the points reaches the earliest one, `break` ends only the inner loop, so the outer loop moves that point
   again for every earlier IMU interval.
