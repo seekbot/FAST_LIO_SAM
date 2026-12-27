@@ -112,6 +112,7 @@ target_link_libraries(fast_lio_sam_core ikd_Tree gtsam)
 add_library(fast_lio_sam_ros STATIC
   src/ros/lidar_conversion.cpp
   src/ros/message_conversion.cpp
+  src/ros/parameters.cpp
 )
 target_compile_options(fast_lio_sam_ros PRIVATE -Wall -Wextra -Wpedantic)
 set_target_properties(fast_lio_sam_ros PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -119,7 +120,11 @@ target_link_libraries(fast_lio_sam_ros
   fast_lio_sam_core
   ${sensor_msgs_TARGETS}
   pcl_conversions::pcl_conversions
+  rclcpp::rclcpp
 )
+if(FAST_LIO_SAM_GNSS)
+  target_compile_definitions(fast_lio_sam_ros PUBLIC FAST_LIO_SAM_GNSS)
+endif()
 
 add_executable(fastlio_sam_mapping src/laserMapping.cpp)
 rosidl_get_typesupport_target(cpp_typesupport_target ${PROJECT_NAME} rosidl_typesupport_cpp)
@@ -193,6 +198,9 @@ if(BUILD_TESTING)
 
   ament_add_gtest(test_message_conversion test/test_message_conversion.cpp)
   target_link_libraries(test_message_conversion fast_lio_sam_ros ${PCL_LIBRARIES})
+
+  ament_add_gtest(test_parameters test/test_parameters.cpp)
+  target_link_libraries(test_parameters fast_lio_sam_ros ${PCL_LIBRARIES})
 endif()
 
 ament_package()
