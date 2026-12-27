@@ -254,17 +254,16 @@ void LaserMappingNode::OnScan_(const core::MeasureGroup &group, const core::Scan
     }
     WritePrediction_(group.lidar_beg_time - first_scan_time_, scan.predicted);
 
-    // the published orientation is the one before the graph correction (E1)
     last_euler_ = core::SO3ToEuler(scan.updated.rot);
     state_ = scan.state;
     geometry_msgs::msg::Pose &pose = odometry_.pose.pose;
     pose.position.x = state_.pos(0);
     pose.position.y = state_.pos(1);
     pose.position.z = state_.pos(2);
-    pose.orientation.x = scan.updated.rot.coeffs()[0];
-    pose.orientation.y = scan.updated.rot.coeffs()[1];
-    pose.orientation.z = scan.updated.rot.coeffs()[2];
-    pose.orientation.w = scan.updated.rot.coeffs()[3];
+    pose.orientation.x = state_.rot.x();
+    pose.orientation.y = state_.rot.y();
+    pose.orientation.z = state_.rot.z();
+    pose.orientation.w = state_.rot.w();
     PublishOdometry_(estimator, group.lidar_end_time);
 }
 
@@ -313,15 +312,9 @@ void LaserMappingNode::PublishOdometry_(const core::Estimator &estimator, const 
     odometry_.header.frame_id = kMapFrame;
     odometry_.child_frame_id = kBodyFrame;
     odometry_.header.stamp = SecToStamp(time);
+    odometry_.pose.covariance = ToPoseCovariance(
+        estimator.covariance().topLeftCorner<6, 6>(), state_.rot.toRotationMatrix());
     odometry_pub_->publish(odometry_);
-
-    // for the next message (E2); position and rotation change places
-    const auto &P = estimator.covariance();
-    for (int row = 0; row < 6; row++) {
-        for (int col = 0; col < 6; col++) {
-            odometry_.pose.covariance[row * 6 + col] = P((row + 3) % 6, (col + 3) % 6);
-        }
-    }
 
     const geometry_msgs::msg::Pose &pose = odometry_.pose.pose;
     const tf2::Transform transform(

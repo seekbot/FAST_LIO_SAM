@@ -36,6 +36,33 @@ TEST(MessageConversion, ImuFieldsAreNotMixedUp) {
     EXPECT_EQ(sample.gyro, Eigen::Vector3d(4.0, 5.0, 6.0));
 }
 
+// Body turned by 90 deg about z: its x axis is the map's y axis, its y axis the map's -x axis
+TEST(MessageConversion, CovarianceGetsFixedAxes) {
+    Eigen::Matrix<double, 6, 6> cov = Eigen::Matrix<double, 6, 6>::Zero();
+    cov.diagonal() << 1.0, 2.0, 3.0, 4.0, 5.0, 6.0;
+    cov(0, 3) = cov(3, 0) = 0.5;        // position x with rotation about the body's x axis
+    cov(1, 4) = cov(4, 1) = 0.25;       // position y with rotation about the body's y axis
+    Eigen::Matrix3d rot;
+    rot << 0, -1, 0, 1, 0, 0, 0, 0, 1;
+
+    Eigen::Matrix<double, 6, 6> expected = Eigen::Matrix<double, 6, 6>::Zero();
+    expected.diagonal() << 1.0, 2.0, 3.0, 5.0, 4.0, 6.0;
+    expected(0, 4) = expected(4, 0) = 0.5;
+    expected(1, 3) = expected(3, 1) = -0.25;
+    const std::array<double, 36> out = ToPoseCovariance(cov, rot);
+    for (int row = 0; row < 6; row++) {
+        for (int col = 0; col < 6; col++) {
+            EXPECT_DOUBLE_EQ(out[row * 6 + col], expected(row, col)) << row << ", " << col;
+        }
+    }
+
+    // Deliberate asymmetry to verify row-major serialization
+    cov(0, 3) += 1e-10;
+    const auto layout = ToPoseCovariance(cov, Eigen::Matrix3d::Identity());
+    EXPECT_DOUBLE_EQ(layout[3], cov(0, 3));
+    EXPECT_DOUBLE_EQ(layout[18], cov(3, 0));
+}
+
 }  // namespace
 }  // namespace ros
 }  // namespace fast_lio_sam

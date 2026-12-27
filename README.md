@@ -250,6 +250,7 @@ versions together.
 | D43 | the always empty files `mat_out.txt`, `dbg.txt`, `pos_log.txt` and `imu.txt` in `Log/` are no longer created; shorter log messages when saving | `mat_pre.txt` stays, the replay tools need it |
 | D44 | **bug fix:** deskewing moves the earliest point of a scan once | `break` ended only the inner loop, so that point was moved again for every earlier IMU interval (3.3 m error in the unit test; 406 of 407 scans of `smoke_loop_A` affected). **From here on the outputs differ from `N_1`**; all estimator outputs equal the run of P0.5 3.3 with the same fix bit by bit, with the same six loops, 405 outputs and 38 keyframes as `N_1`. New reference runs: `D_1`–`D_3` |
 | D45 | **bug fix:** deskewing uses the real time between the last scan end and the scan start in every scan, not only after a skipped one; if scans overlap, the first IMU interval also takes the points before it | the pose at the last scan end counted as time 0 of the new scan. A pause or overlap of 1 ms gives 7 to 8 mm error for the points before the first IMU sample (unit test, 0.88 rad/s, 9.4 m). `smoke_loop_A` is unchanged: its snapshot scans never use this pose |
+| D46 | **bug fix:** `/Odometry`: orientation from the state after the graph correction, like the position; covariance of the same scan, in ROS's order (position, then rotation) and about the fixed axes of `camera_init`, cross terms included. `/path` and `/tf` carry the same pose | after a loop, position and orientation came from different states (up to 0.0076° on `smoke_loop_A`); each message had the covariance of the scan before, with rotation first. The filter's rotation error is about the body axes, so the matrix is transformed with `J = diag(I, R)`. Saved files unchanged |
 
 Build settings are otherwise upstream's: its `CMAKE_BUILD_TYPE "Realese"` matches no build type, so
 the code is compiled with `-O3` and without `NDEBUG` whatever colcon passes, as in ROS 1.
@@ -335,9 +336,6 @@ intensities are not checked; validating them against real drivers is a future co
   changes between them. `/save_pose` and `/save_map` are separate calls: during live mapping a scan can be
   processed between them, so their files need not describe the same state. Nothing is saved at exit (U3); a
   future save on exit must go through `Estimator::TakeSnapshot`, which inserts pending loops first.
-- `/Odometry`, as upstream: after a graph correction the position is the corrected one, the orientation the one
-  from before (E1); the covariance is filled in after publishing, so each message carries the one of the scan
-  before (E2). Both are planned for the live integration step.
 - ThreadSanitizer (P0.5 3.9, one replay with a save during and after the drive): 0 races between executor, estimator and
   loop worker. As in 3.8, it reports many between the estimator thread and TBB workers inside GTSAM's iSAM2 update. Both patterns were reproduced without the
   ROS node and the loop worker. Incomplete visibility of TBB's synchronisation (the library is not instrumented)

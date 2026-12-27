@@ -33,5 +33,15 @@ core::ImuSample ToImuSample(const sensor_msgs::msg::Imu &msg) {
     return sample;
 }
 
+std::array<double, 36> ToPoseCovariance(const Eigen::Matrix<double, 6, 6> &cov,
+                                        const Eigen::Matrix3d &rot) {
+    Eigen::Matrix<double, 6, 6> to_fixed = Eigen::Matrix<double, 6, 6>::Identity();
+    to_fixed.block<3, 3>(3, 3) = rot;
+    std::array<double, 36> out;
+    Eigen::Map<Eigen::Matrix<double, 6, 6, Eigen::RowMajor>> fixed(out.data());
+    fixed = to_fixed * cov * to_fixed.transpose();
+    return out;
+}
+
 }  // namespace ros
 }  // namespace fast_lio_sam

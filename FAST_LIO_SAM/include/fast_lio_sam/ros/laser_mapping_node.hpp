@@ -102,7 +102,7 @@ private:
     double first_scan_time_{0.0};           // [s]
     core::state_ikfom state_;               // after the graph correction
     Eigen::Vector3d last_euler_ = Eigen::Vector3d::Zero();      // [deg] before the correction
-    nav_msgs::msg::Odometry odometry_;      // keeps the covariance of the scan before (E2)
+    nav_msgs::msg::Odometry odometry_;      // of the last scan; its pose also for the path
     nav_msgs::msg::Path path_;
     nav_msgs::msg::Path gnss_path_;
     int num_paths_{0};                      // calls so far
