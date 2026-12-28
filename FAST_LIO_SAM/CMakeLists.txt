@@ -112,6 +112,7 @@ target_link_libraries(fast_lio_sam_core ikd_Tree gtsam)
 rosidl_get_typesupport_target(cpp_typesupport_target ${PROJECT_NAME} rosidl_typesupport_cpp)
 add_library(fast_lio_sam_ros STATIC
   src/ros/lidar_conversion.cpp
+  src/ros/extrinsic_lookup.cpp
   src/ros/message_conversion.cpp
   src/ros/parameters.cpp
   src/ros/visualization.cpp
@@ -183,6 +184,9 @@ if(BUILD_TESTING)
 
   ament_add_gtest(test_estimator_worker test/test_estimator_worker.cpp)
   target_link_libraries(test_estimator_worker fast_lio_sam_core ${PCL_LIBRARIES})
+
+  ament_add_gtest(test_extrinsic_lookup test/test_extrinsic_lookup.cpp)
+  target_link_libraries(test_extrinsic_lookup fast_lio_sam_ros ${PCL_LIBRARIES})
 
   ament_add_gtest(test_lidar_conversion test/test_lidar_conversion.cpp)
   target_link_libraries(test_lidar_conversion fast_lio_sam_ros ${PCL_LIBRARIES})

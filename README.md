@@ -91,6 +91,7 @@ include/fast_lio_sam/core/        (.cpp mirrored in src/core/ where needed)
     measurement_buffer.hpp        3.9     scans, IMU samples and GNSS positions until a scan is complete
     estimator_worker.hpp          3.9     owns the estimator and its thread; save requests
 include/fast_lio_sam/ros/         (mirrored in src/ros/)
+  extrinsic_lookup.hpp            3.14    LiDAR pose in the IMU frame from TF, frame names
   lidar_conversion.hpp            3.2.4
   message_conversion.hpp          3.3     IMU messages, time stamps
   laser_mapping_node.hpp          3.10    TF, callbacks, publishers; component in 3.11
