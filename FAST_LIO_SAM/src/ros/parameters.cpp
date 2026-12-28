@@ -37,6 +37,12 @@ void CheckRemovedFeatures(rclcpp::Node &node) {
         throw std::invalid_argument("runtime_pos_log_enable: true is not supported,"
                                     " the timing log was removed");
     }
+    for (const std::string name : {"mapping.extrinsic_T", "mapping.extrinsic_R"}) {
+        if (IsEnabled(node, name)) {
+            throw std::invalid_argument(name + " is not supported, the LiDAR-IMU extrinsic"
+                                        " comes from TF (/tf_static)");
+        }
+    }
     if (IsEnabled(node, "pcd_save.pcd_save_en")) {
         RCLCPP_WARN(node.get_logger(), "pcd_save.pcd_save_en: true is ignored, "
                     "no scans will be written: collecting all scans was removed. "
@@ -44,6 +50,7 @@ void CheckRemovedFeatures(rclcpp::Node &node) {
     }
 }
 
+#ifdef FAST_LIO_SAM_GNSS
 // Reads a rotation (row by row) and a translation; throws std::invalid_argument if invalid
 void DeclareExtrinsic(rclcpp::Node &node, const std::string &name_t, const std::string &name_r,
                       Eigen::Vector3d &trans, Eigen::Matrix3d &rot) {
@@ -70,6 +77,7 @@ void DeclareExtrinsic(rclcpp::Node &node, const std::string &name_t, const std::
                                     " (tolerance " + std::to_string(kRotationTolerance) + ")");
     }
 }
+#endif
 
 void DeclareFrontend(rclcpp::Node &node, core::EstimatorParams &params) {
     // upstream's defaults, different from those of the core
@@ -139,10 +147,6 @@ NodeParams LoadParams(rclcpp::Node &node) {
     }
 
     DeclareFrontend(node, params.estimator);
-    Eigen::Matrix3d lidar_rot;
-    DeclareExtrinsic(node, "mapping.extrinsic_T", "mapping.extrinsic_R",
-                     params.extrinsic.trans, lidar_rot);
-    params.extrinsic.rot = lidar_rot;
     DeclareBackend(node, params.estimator);
     params.estimator.keep_front_end_poses = params.publish_paths;
 #ifdef FAST_LIO_SAM_GNSS

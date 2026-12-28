@@ -42,5 +42,23 @@ std::optional<core::Extrinsic> LookupExtrinsic(const tf2::BufferCore &transforms
     return extrinsic;
 }
 
+std::optional<core::Extrinsic> LookupExtrinsicInTime(
+    const tf2::BufferCore &transforms, const std::string &imu_frame,
+    const std::string &lidar_frame, const std::chrono::steady_clock::duration waited) {
+    std::string reason = "no IMU message received";
+    std::optional<core::Extrinsic> extrinsic;
+    if (!imu_frame.empty()) {
+        extrinsic = LookupExtrinsic(transforms, imu_frame, lidar_frame, reason);
+    }
+    if (waited < kExtrinsicTimeout) {
+        return extrinsic;
+    }
+    if (extrinsic) {
+        reason = "it came too late";
+    }
+    throw std::runtime_error("no extrinsic of LiDAR frame '" + lidar_frame + "' in IMU frame '" +
+                             imu_frame + "' on /tf_static in time: " + reason);
+}
+
 }  // namespace ros
 }  // namespace fast_lio_sam

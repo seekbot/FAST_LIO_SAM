@@ -24,8 +24,6 @@ protected:
     // The parameters without a usable default
     static Overrides Required() {
         return {{"preprocess.lidar_type", 2},
-                {"mapping.extrinsic_T", std::vector<double>{0.0, 0.0, 0.0}},
-                {"mapping.extrinsic_R", kIdentity},
                 {"mapping.extrinT_Gnss2Lidar", std::vector<double>{0.0, 0.0, 0.0}},
                 {"mapping.extrinR_Gnss2Lidar", kIdentity}};
     }
@@ -48,7 +46,6 @@ protected:
 
 // A swap of two parameters with equal values in the configuration would not show in a replay
 TEST_F(ParametersTest, EveryParameterReachesItsField) {
-    const std::vector<double> lidar_rot{0, -1, 0, 1, 0, 0, 0, 0, 1};    // 90 deg about z
     const std::vector<double> gnss_rot{1, 0, 0, 0, 0, -1, 0, 1, 0};     // 90 deg about x
     const Overrides overrides{
         {"common.lid_topic", "a"}, {"common.imu_topic", "b"}, {"common.gnss_topic", "c"},
@@ -61,8 +58,6 @@ TEST_F(ParametersTest, EveryParameterReachesItsField) {
         {"filter_size_map", 3.5}, {"cube_side_length", 4.5}, {"mapping.det_range", 5.5},
         {"mapping.gyr_cov", 6.5}, {"mapping.acc_cov", 7.5}, {"mapping.b_gyr_cov", 8.5},
         {"mapping.b_acc_cov", 9.5},
-        {"mapping.extrinsic_T", std::vector<double>{1, 2, 3}},
-        {"mapping.extrinsic_R", lidar_rot},
         {"mapping.extrinT_Gnss2Lidar", std::vector<double>{4, 5, 6}},
         {"mapping.extrinR_Gnss2Lidar", gnss_rot},
         {"numberOfCores", 7}, {"surroundingkeyframeAddingDistThreshold", 10.5},
@@ -102,10 +97,6 @@ TEST_F(ParametersTest, EveryParameterReachesItsField) {
     EXPECT_EQ(estimator.imu.acc_cov, 7.5);
     EXPECT_EQ(estimator.imu.b_gyr_cov, 8.5);
     EXPECT_EQ(estimator.imu.b_acc_cov, 9.5);
-    EXPECT_EQ(params.extrinsic.trans, Eigen::Vector3d(1, 2, 3));
-    Eigen::Matrix3d expected_rot;       // filled row by row, as the parameter
-    expected_rot << 0, -1, 0, 1, 0, 0, 0, 0, 1;
-    EXPECT_TRUE(params.extrinsic.rot.isApprox(Eigen::Quaterniond(expected_rot), 1e-15));
 
     EXPECT_EQ(estimator.num_threads, 7);
     EXPECT_EQ(estimator.loop.num_threads, 7);
@@ -128,6 +119,7 @@ TEST_F(ParametersTest, EveryParameterReachesItsField) {
     EXPECT_EQ(estimator.min_pose_variance, 21.5f);
 #ifdef FAST_LIO_SAM_GNSS
     EXPECT_EQ(params.gnss_trans, Eigen::Vector3d(4, 5, 6));
+    Eigen::Matrix3d expected_rot;       // filled row by row, as the parameter
     expected_rot << 1, 0, 0, 0, 0, -1, 0, 1, 0;
     EXPECT_EQ(params.gnss_rot, expected_rot);
 #endif
@@ -170,20 +162,25 @@ TEST_F(ParametersTest, EnabledRemovedFeaturesAreRefused) {
         EXPECT_NO_THROW(Load({{name, false}})) << name;
     }
     EXPECT_NO_THROW(Load({{"pcd_save.pcd_save_en", true}}));    // only a warning
+    EXPECT_THROW(Load({{"mapping.extrinsic_T", std::vector<double>{0, 0, 0}}}),
+                 std::invalid_argument);
+    EXPECT_THROW(Load({{"mapping.extrinsic_R", kIdentity}}), std::invalid_argument);
 }
 
 TEST_F(ParametersTest, UnusableValuesAreRefused) {
-    const double nan = std::numeric_limits<double>::quiet_NaN();
     EXPECT_THROW(Load({{"preprocess.lidar_type", 1}}), std::invalid_argument);
-    EXPECT_THROW(Load({{"mapping.extrinsic_T", std::vector<double>{0, 0}}}),
+#ifdef FAST_LIO_SAM_GNSS
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    EXPECT_THROW(Load({{"mapping.extrinT_Gnss2Lidar", std::vector<double>{0, 0}}}),
                  std::invalid_argument);
-    EXPECT_THROW(Load({{"mapping.extrinsic_T", std::vector<double>{0, nan, 0}}}),
+    EXPECT_THROW(Load({{"mapping.extrinT_Gnss2Lidar", std::vector<double>{0, nan, 0}}}),
                  std::invalid_argument);
     const std::vector<double> scaled{2, 0, 0, 0, 1, 0, 0, 0, 1};
     const std::vector<double> mirrored{-1, 0, 0, 0, 1, 0, 0, 0, 1};
     for (const std::vector<double> &rot : {scaled, mirrored}) {
-        EXPECT_THROW(Load({{"mapping.extrinsic_R", rot}}), std::invalid_argument);
+        EXPECT_THROW(Load({{"mapping.extrinR_Gnss2Lidar", rot}}), std::invalid_argument);
     }
+#endif
 }
 
 }  // namespace

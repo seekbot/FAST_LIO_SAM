@@ -75,9 +75,15 @@ int main(int argc, char **argv) {
     rclcpp::executors::SingleThreadedExecutor executor;
     executor.add_node(node);
     rclcpp::WallRate rate(5000);
-    while (exit_signal == 0 && rclcpp::ok()) {
-        executor.spin_some();
-        rate.sleep();
+    int exit_code = 0;
+    try {
+        while (exit_signal == 0 && rclcpp::ok()) {
+            executor.spin_some();
+            rate.sleep();
+        }
+    } catch (const std::runtime_error &error) {
+        RCLCPP_FATAL(logger, "%s", error.what());
+        exit_code = 1;
     }
     if (exit_signal != 0) {
         RCLCPP_WARN(logger, "catch sig %d", exit_signal.load());
@@ -86,5 +92,5 @@ int main(int argc, char **argv) {
     executor.remove_node(node);
     node.reset();       // finishes the scan in progress, before ROS shuts down
     rclcpp::shutdown();
-    return 0;
+    return exit_code;
 }

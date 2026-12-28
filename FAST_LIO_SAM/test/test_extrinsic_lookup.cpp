@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -95,6 +96,26 @@ TEST_F(ExtrinsicLookupTest, EqualFramesAreRefused) {
     EXPECT_THROW(LookupExtrinsic(transforms_, "unknown", "unknown", reason_), std::runtime_error);
     Set("base", "imu", Vector3d::Zero());
     EXPECT_THROW(LookupExtrinsic(transforms_, "imu", "imu", reason_), std::runtime_error);
+}
+
+// The deadline itself is too late, also for an extrinsic that is there by then
+TEST_F(ExtrinsicLookupTest, NothingIsAcceptedFromTheDeadlineOn) {
+    const auto lookup = [&](const std::string &imu_frame, const std::chrono::nanoseconds waited) {
+        return LookupExtrinsicInTime(transforms_, imu_frame, "lidar", waited);
+    };
+    constexpr std::chrono::nanoseconds kDeadline = kExtrinsicTimeout;
+    constexpr std::chrono::nanoseconds kBefore = kDeadline - std::chrono::nanoseconds(1);
+    EXPECT_EQ(kDeadline.count(), 10000000000);      // 10 s
+    for (const char *imu_frame : {"", "imu"}) {     // no IMU message, no transform
+        EXPECT_FALSE(lookup(imu_frame, kBefore));
+        EXPECT_THROW(lookup(imu_frame, kDeadline), std::runtime_error);
+    }
+    Set("imu", "lidar", Vector3d(1.0, 2.0, 3.0));
+    EXPECT_FALSE(lookup("", kBefore));
+    ASSERT_TRUE(lookup("imu", kBefore));
+    EXPECT_EQ(lookup("imu", kBefore)->trans, Vector3d(1.0, 2.0, 3.0));
+    EXPECT_THROW(lookup("imu", kDeadline), std::runtime_error);
+    EXPECT_THROW(lookup("imu", 2 * kDeadline), std::runtime_error);
 }
 
 TEST(AcceptFrame, TheFirstMessageSetsTheFrame) {

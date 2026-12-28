@@ -8,10 +8,12 @@
 #include <utility>
 
 #include <pcl/common/transforms.h>
+#include <std_msgs/msg/header.hpp>
 #include <tf2/LinearMath/Quaternion.h>
 #include <tf2/LinearMath/Transform.h>
 #include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
 
+#include "fast_lio_sam/ros/extrinsic_lookup.hpp"
 #include "fast_lio_sam/ros/lidar_conversion.hpp"
 #include "fast_lio_sam/ros/message_conversion.hpp"
 #include "fast_lio_sam/ros/visualization.hpp"
@@ -68,6 +70,10 @@ void LaserMappingNode::Advertise_() {
 }
 
 void LaserMappingNode::Subscribe_() {
+    tf_listener_ = std::make_unique<tf2_ros::TransformListener>(
+        transforms_, this, false, tf2_ros::DynamicListenerQoS(), tf2_ros::StaticListenerQoS(),
+        rclcpp::SubscriptionOptions(), rclcpp::SubscriptionOptions(), true);    // static only
+    extrinsic_timer_ = create_wall_timer(kExtrinsicPeriod, [this] { LookUpExtrinsic_(); });
     lidar_sub_ = create_subscription<sensor_msgs::msg::PointCloud2>(
         params_.lidar_topic, 200000,
         [this](const sensor_msgs::msg::PointCloud2::ConstSharedPtr &msg) { OnLidar_(*msg); });
@@ -102,10 +108,43 @@ void LaserMappingNode::StartWorker_() {
         OnScanInMap_(estimator, group.lidar_end_time);
     };
     worker_.Start(std::move(hooks));
-    worker_.SetExtrinsic(params_.extrinsic);
+}
+
+// Until the extrinsic is known. The measurements wait in the worker.
+void LaserMappingNode::LookUpExtrinsic_() {
+    if (lidar_frame_.empty()) {
+        return;
+    }
+    const std::optional<core::Extrinsic> extrinsic = LookupExtrinsicInTime(
+        transforms_, imu_frame_, lidar_frame_, std::chrono::steady_clock::now() - first_lidar_);
+    if (extrinsic) {
+        worker_.SetExtrinsic(*extrinsic);
+        extrinsic_timer_->cancel();
+        tf_listener_.reset();
+        RCLCPP_INFO(get_logger(), "Extrinsic from TF: %s in %s", lidar_frame_.c_str(),
+                    imu_frame_.c_str());
+    }
+}
+
+// The extrinsic holds only for the frames of the first messages
+bool LaserMappingNode::HasKnownFrame_(const std::string &sensor,
+                                      const std_msgs::msg::Header &header, std::string &frame) {
+    if (AcceptFrame(sensor, header.frame_id, frame)) {
+        return true;
+    }
+    RCLCPP_ERROR_THROTTLE(get_logger(), warn_clock_, kWarnPeriodMs,
+                          "%s message refused: frame_id changed from '%s' to '%s'",
+                          sensor.c_str(), frame.c_str(), header.frame_id.c_str());
+    return false;
 }
 
 void LaserMappingNode::OnLidar_(const sensor_msgs::msg::PointCloud2 &msg) {
+    if (lidar_frame_.empty()) {
+        first_lidar_ = std::chrono::steady_clock::now();
+    }
+    if (!HasKnownFrame_("LiDAR", msg.header, lidar_frame_)) {
+        return;
+    }
     const double time = StampToSec(msg.header.stamp);
     const core::ScanCloud::Ptr scan(new core::ScanCloud());
     PreprocessScan(msg, params_.lidar_type, preprocessor_, *scan);
@@ -122,6 +161,9 @@ void LaserMappingNode::OnLidar_(const sensor_msgs::msg::PointCloud2 &msg) {
 }
 
 void LaserMappingNode::OnImu_(const sensor_msgs::msg::Imu &msg) {
+    if (!HasKnownFrame_("IMU", msg.header, imu_frame_)) {
+        return;
+    }
     if (!worker_.AddImu(ToImuSample(msg))) {
         RCLCPP_WARN(get_logger(), "imu loop back, clear buffer");
     }

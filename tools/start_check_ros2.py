@@ -8,7 +8,7 @@ Expected values come from the bag's LiDAR headers only:
                   in order, none missing, extra or duplicated
   mat_pre.txt   = one line per output
   subscriptions = `ros2 node info` lists the LiDAR, IMU and /clock topics,
-                  optionally /parameter_events, nothing else
+                  optionally /parameter_events and /tf_static, nothing else
 """
 import json
 import sys
@@ -22,7 +22,7 @@ from rosidl_runtime_py.utilities import get_message
 LIDAR_TOPIC = '/husky/lidar/points'   # common.lid_topic in config/husky_sim.yaml
 IMU_TOPIC = '/husky/imu/data'         # common.imu_topic
 INPUTS = {LIDAR_TOPIC, IMU_TOPIC, '/clock'}
-ALLOWED = INPUTS | {'/parameter_events'}
+ALLOWED = INPUTS | {'/parameter_events', '/tf_static'}   # /tf_static: until the extrinsic is known
 # Validated only for variant-A bags from tools/adapt_sim_bag.py (simulated VLP-16 at 10 Hz,
 # IMU at 200 Hz) with config/husky_sim.yaml (P0.5 0.5.7 and 2.4); other inputs need new values.
 FIRST_OUTPUT_SCAN = 3   # scan 0 is skipped, scan 1 initialises the IMU, scan 2 builds the map

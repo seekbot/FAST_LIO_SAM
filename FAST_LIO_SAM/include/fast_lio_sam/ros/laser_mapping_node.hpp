@@ -2,6 +2,7 @@
 #define FAST_LIO_SAM_ROS_LASER_MAPPING_NODE_HPP_
 
 #include <atomic>
+#include <chrono>
 #include <fstream>
 #include <memory>
 #include <optional>
@@ -14,7 +15,9 @@
 #include <sensor_msgs/msg/imu.hpp>
 #include <sensor_msgs/msg/nav_sat_fix.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
+#include <tf2/buffer_core.hpp>
 #include <tf2_ros/transform_broadcaster.h>
+#include <tf2_ros/transform_listener.hpp>
 #include <visualization_msgs/msg/marker_array.hpp>
 
 #include "fast_lio_sam/core/preprocessing/lidar_preprocessor.hpp"
@@ -29,6 +32,7 @@ namespace fast_lio_sam {
 namespace ros {
 
 constexpr int kWarnPeriodMs{5000};      // [ms] for warnings that can repeat with every message
+constexpr std::chrono::milliseconds kExtrinsicPeriod{50};   // between two lookups in TF
 constexpr int kPathPeriod{10};          // [-] updated scans per path message
 constexpr int kSubmapPeriod{100};       // [-] updated scans per keyframe submap
 
@@ -36,7 +40,8 @@ constexpr int kSubmapPeriod{100};       // [-] updated scans per keyframe submap
 class LaserMappingNode : public rclcpp::Node {
 public:
     // shutdown: cancels saves that wait for the estimator; it must outlive the node.
-    // Throws std::invalid_argument for unusable parameters.
+    // Throws std::invalid_argument for unusable parameters. The callbacks throw
+    // std::runtime_error if the sensors have no usable frames or no extrinsic in TF.
     LaserMappingNode(const rclcpp::NodeOptions &options, const std::atomic<bool> &shutdown);
     ~LaserMappingNode() override;       // finishes the scan in progress
 
@@ -51,6 +56,9 @@ private:
     // Executor
     void OnLidar_(const sensor_msgs::msg::PointCloud2 &msg);
     void OnImu_(const sensor_msgs::msg::Imu &msg);
+    bool HasKnownFrame_(const std::string &sensor, const std_msgs::msg::Header &header,
+                        std::string &frame);
+    void LookUpExtrinsic_();
     void OnGnss_(const sensor_msgs::msg::NavSatFix &msg);
     std::string SaveDir_(const std::string &destination) const;
     std::optional<core::SavedState> RequestSnapshot_();
@@ -96,6 +104,12 @@ private:
     std::shared_ptr<GnssProcess> gnss_;
     bool has_gnss_origin_{false};
     double last_gnss_time_{-1.0};           // [s]
+    std::string lidar_frame_;               // of the first message; empty before it
+    std::string imu_frame_;
+    std::chrono::steady_clock::time_point first_lidar_;     // arrival of the first message
+    tf2::BufferCore transforms_;            // /tf_static only: the extrinsic is a calibration
+    std::unique_ptr<tf2_ros::TransformListener> tf_listener_;   // until the extrinsic is known
+    rclcpp::TimerBase::SharedPtr extrinsic_timer_;
 
     // Estimator thread only
     std::ofstream prediction_log_;          // Log/mat_pre.txt
