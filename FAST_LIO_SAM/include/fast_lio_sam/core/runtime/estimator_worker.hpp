@@ -47,6 +47,9 @@ public:
     ~EstimatorWorker() { Stop(); }      // no other call may be running
 
     void Start(Hooks hooks);            // once
+    // LiDAR pose in the IMU frame, from any thread. The scans wait for it with their measurements;
+    // saves do not. Throws std::logic_error if it is already set; the first one stays.
+    void SetExtrinsic(const Extrinsic &extrinsic);
     // Waits for the save and the scan that the thread has taken. Waiting saves are refused,
     // waiting measurements dropped.
     void Stop();
@@ -95,6 +98,7 @@ private:
     std::condition_variable work_;      // for the estimator thread
     std::condition_variable answered_;  // for waiting saves
     MeasurementBuffer buffer_;
+    std::optional<Extrinsic> extrinsic_;
     bool new_data_{false};              // the buffer may hold a complete scan or GNSS positions
     std::deque<SaveRequest *> requests_;    // waiting; each on the stack of its caller
     bool stop_{false};

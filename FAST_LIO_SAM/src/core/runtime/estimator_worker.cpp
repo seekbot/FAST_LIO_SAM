@@ -1,6 +1,7 @@
 #include "fast_lio_sam/core/runtime/estimator_worker.hpp"
 
 #include <algorithm>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -14,6 +15,16 @@ void EstimatorWorker::Start(Hooks hooks) {
     hooks_ = std::move(hooks);
     estimator_.Start();
     thread_ = std::thread(&EstimatorWorker::Run_, this);
+}
+
+void EstimatorWorker::SetExtrinsic(const Extrinsic &extrinsic) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (extrinsic_) {
+        throw std::logic_error("EstimatorWorker: the extrinsic is already set");
+    }
+    extrinsic_ = extrinsic;
+    new_data_ = true;       // scans may wait
+    work_.notify_one();
 }
 
 void EstimatorWorker::Stop() {
@@ -92,16 +103,21 @@ EstimatorWorker::SaveRequest *EstimatorWorker::ClaimSave_() {
 }
 
 void EstimatorWorker::Run_() {
+    bool ready = false;     // the estimator has the extrinsic
     std::unique_lock<std::mutex> lock(mutex_);
     while (true) {
         work_.wait(lock, [this] { return stop_ || new_data_ || !requests_.empty(); });
         if (stop_) {
             return;
         }
+        if (!ready && extrinsic_) {
+            estimator_.SetExtrinsic(*extrinsic_);
+            ready = true;
+        }
         // one step under the lock: a position that came before the scan was complete is included
         const std::vector<GnssMeasurement> gnss = buffer_.TakeGnss();
         SaveRequest *request = ClaimSave_();
-        const std::optional<MeasureGroup> group = buffer_.TakeGroup();
+        const std::optional<MeasureGroup> group = ready ? buffer_.TakeGroup() : std::nullopt;
         new_data_ = group.has_value();      // then look again, else wait for the next measurement
         lock.unlock();
 

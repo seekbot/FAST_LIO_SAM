@@ -80,6 +80,9 @@ public:
 
     void Start() { loop_closer_.Start(); }      // the worker of the loop closer
 
+    // LiDAR pose in the IMU frame, before the first scan
+    void SetExtrinsic(const Extrinsic &extrinsic) { imu_.SetExtrinsic(extrinsic); }
+
     // Prediction, filter update and, at a new keyframe, graph and loops. The scans must be in
     // time order. After kUpdated, AddScanToMap must be the next call.
     ScanOutput ProcessScan(const MeasureGroup &group);

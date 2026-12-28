@@ -7,6 +7,7 @@
 #include <future>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <thread>
 #include <vector>
 
@@ -231,6 +232,7 @@ TEST_F(EstimatorWorkerTest, GivesTheResultsOfTheEstimator) {
     };
     EstimatorWorker worker(Params(), CountFlushes());
     worker.Start(hooks);
+    worker.SetExtrinsic({});
     worker.AddGnss(gnss);
     Push(worker, 0, kScans);
     ASSERT_TRUE(Eventually([&] { return scans_ == kScans; }));
@@ -254,9 +256,75 @@ TEST_F(EstimatorWorkerTest, GivesTheResultsOfTheEstimator) {
     EXPECT_EQ(saved->snapshot.keyframes.poses.back().x, poses.back().x);
 }
 
+// The scans wait for the extrinsic; then the results are those without waiting
+TEST_F(EstimatorWorkerTest, ScansWaitForTheExtrinsic) {
+    constexpr int kScans = 8;
+    Extrinsic extrinsic;
+    extrinsic.rot = Eigen::AngleAxisd(0.3, Vector3d(1.0, 2.0, 3.0).normalized());
+    extrinsic.trans << 0.1, 0.2, 0.3;
+    std::vector<ScanOutput> outputs[2];     // written on the estimator thread, read after Stop
+    for (const bool wait : {false, true}) {
+        scans_ = 0;
+        EstimatorWorker::Hooks hooks;
+        hooks.scan = [&](const MeasureGroup &group, const ScanOutput &out, const Estimator &) {
+            EXPECT_EQ(group.lidar_end_time, End(static_cast<int>(outputs[wait].size())));
+            EXPECT_EQ(group.imu.size(), static_cast<std::size_t>(kImuPerScan));
+            outputs[wait].push_back(out);
+            scans_++;
+        };
+        EstimatorWorker worker(Params(), CountFlushes());
+        worker.Start(hooks);
+        if (!wait) {
+            worker.SetExtrinsic(extrinsic);
+        }
+        Push(worker, 0, kScans);
+        if (wait) {
+            const std::optional<SavedState> saved = worker.RequestSnapshot(kNever);
+            ASSERT_TRUE(saved);             // the thread runs and has seen the scans
+            EXPECT_EQ(saved->scan_time, 0.0);
+            EXPECT_EQ(scans_, 0);
+            worker.SetExtrinsic(extrinsic);
+        }
+        ASSERT_TRUE(Eventually([&] { return scans_ == kScans; }));
+        worker.Stop();
+    }
+    ASSERT_EQ(outputs[0].size(), outputs[1].size());
+    EXPECT_EQ(outputs[1].back().status, ScanStatus::kUpdated);
+    EXPECT_EQ(outputs[1].back().state.offset_T_L_I, extrinsic.trans);
+    EXPECT_EQ(outputs[1].back().state.offset_R_L_I.coeffs(), extrinsic.rot.coeffs());
+    for (std::size_t i = 0; i < outputs[0].size(); i++) {
+        EXPECT_EQ(outputs[1][i].status, outputs[0][i].status);
+        EXPECT_EQ(outputs[1][i].state.pos, outputs[0][i].state.pos);
+        EXPECT_EQ(outputs[1][i].state.rot.coeffs(), outputs[0][i].state.rot.coeffs());
+    }
+}
+
+// Also before the estimator thread has taken the first one
+TEST_F(EstimatorWorkerTest, ExtrinsicCannotBeSetTwice) {
+    Extrinsic first;
+    first.trans << 0.1, 0.2, 0.3;
+    Vector3d used = Vector3d::Zero();       // written on the estimator thread, read after Stop
+    EstimatorWorker::Hooks hooks;
+    hooks.scan = [&](const MeasureGroup &, const ScanOutput &out, const Estimator &) {
+        used = out.state.offset_T_L_I;
+        scans_++;
+    };
+    EstimatorWorker worker(Params(), CountFlushes());
+    worker.SetExtrinsic(first);
+    EXPECT_THROW(worker.SetExtrinsic({}), std::logic_error);
+    worker.Start(hooks);
+    ASSERT_TRUE(worker.RequestSnapshot(kNever));    // the thread has taken it before the save
+    EXPECT_THROW(worker.SetExtrinsic({}), std::logic_error);
+    Push(worker, 0, kFirstUpdate + 1);
+    ASSERT_TRUE(Eventually([&] { return scans_ == kFirstUpdate + 1; }));
+    worker.Stop();
+    EXPECT_EQ(used, first.trans);
+}
+
 TEST_F(EstimatorWorkerTest, EverythingPushedWhileBusyIsProcessed) {
     EstimatorWorker worker(Params(), CountFlushes());
     worker.Start(Hooks(kFirstUpdate));
+    worker.SetExtrinsic({});
     Push(worker, 0, kFirstUpdate + 1);
     ASSERT_TRUE(gate_.Entered());
     Push(worker, kFirstUpdate + 1, 10);
@@ -267,6 +335,7 @@ TEST_F(EstimatorWorkerTest, EverythingPushedWhileBusyIsProcessed) {
 TEST_F(EstimatorWorkerTest, SaveNeedsNoMeasurement) {
     EstimatorWorker worker(Params(), CountFlushes());
     worker.Start(Hooks());
+    worker.SetExtrinsic({});
     const std::optional<SavedState> saved = worker.RequestSnapshot(kNever);
     ASSERT_TRUE(saved);
     EXPECT_TRUE(saved->snapshot.keyframes.poses.empty());
@@ -277,6 +346,7 @@ TEST_F(EstimatorWorkerTest, SaveNeedsNoMeasurement) {
 TEST_F(EstimatorWorkerTest, SavesAndScansTakeTurns) {
     EstimatorWorker worker(Params(), CountFlushes());
     worker.Start(Hooks(kFirstUpdate));
+    worker.SetExtrinsic({});
     Push(worker, 0, kFirstUpdate + 1);
     ASSERT_TRUE(gate_.Entered());
     std::vector<std::future<std::optional<SavedState>>> saves;
@@ -298,6 +368,7 @@ TEST_F(EstimatorWorkerTest, SavesAndScansTakeTurns) {
 TEST_F(EstimatorWorkerTest, RefusedSaveNeverReachesTheEstimator) {
     EstimatorWorker worker(Params(), CountFlushes());
     worker.Start(Hooks(kFirstUpdate + 4));
+    worker.SetExtrinsic({});
     Push(worker, 0, kFirstUpdate + 5);
     ASSERT_TRUE(gate_.Entered());
     EXPECT_FALSE(worker.RequestSnapshot(kNever, milliseconds(120)));
@@ -369,6 +440,7 @@ TEST_F(EstimatorWorkerTest, ClaimedSaveIsAnsweredOnce) {
 TEST_F(EstimatorWorkerTest, StopRefusesTheWaitingSaveAndFinishesTheScan) {
     EstimatorWorker worker(Params(), CountFlushes());
     worker.Start(Hooks(kFirstUpdate + 4));
+    worker.SetExtrinsic({});
     Push(worker, 0, kFirstUpdate + 8);      // three scans wait behind the gated one
     ASSERT_TRUE(gate_.Entered());
     std::future<std::optional<SavedState>> save = std::async(std::launch::async, [&worker] {
@@ -391,6 +463,7 @@ TEST_F(EstimatorWorkerTest, StopRefusesTheWaitingSaveAndFinishesTheScan) {
 TEST_F(EstimatorWorkerTest, BegunSaveIsFinished) {
     EstimatorWorker worker(Params(), CountFlushes());
     worker.Start(Hooks());
+    worker.SetExtrinsic({});
     Push(worker, 0, kFirstUpdate + 5);
     ASSERT_TRUE(Eventually([this] { return scans_in_map_ == 5; }));
     std::atomic<bool> shutdown{false};
@@ -412,6 +485,7 @@ TEST_F(EstimatorWorkerTest, BegunSaveIsFinished) {
 TEST_F(EstimatorWorkerTest, SnapshotStaysWhileScansGoOn) {
     EstimatorWorker worker(Params(), CountFlushes());
     worker.Start(Hooks());
+    worker.SetExtrinsic({});
     Push(worker, 0, kFirstUpdate + 2);
     ASSERT_TRUE(Eventually([this] { return scans_in_map_ == 2; }));
     const std::optional<SavedState> saved = worker.RequestSnapshot(kNever);

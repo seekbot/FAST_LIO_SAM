@@ -86,8 +86,6 @@ void DeclareFrontend(rclcpp::Node &node, core::EstimatorParams &params) {
     Declare(node, "mapping.acc_cov", params.imu.acc_cov);
     Declare(node, "mapping.b_gyr_cov", params.imu.b_gyr_cov);
     Declare(node, "mapping.b_acc_cov", params.imu.b_acc_cov);
-    DeclareExtrinsic(node, "mapping.extrinsic_T", "mapping.extrinsic_R",
-                     params.imu.extrinsic_trans, params.imu.extrinsic_rot);
 }
 
 void DeclareBackend(rclcpp::Node &node, core::EstimatorParams &params) {
@@ -141,6 +139,10 @@ NodeParams LoadParams(rclcpp::Node &node) {
     }
 
     DeclareFrontend(node, params.estimator);
+    Eigen::Matrix3d lidar_rot;
+    DeclareExtrinsic(node, "mapping.extrinsic_T", "mapping.extrinsic_R",
+                     params.extrinsic.trans, lidar_rot);
+    params.extrinsic.rot = lidar_rot;
     DeclareBackend(node, params.estimator);
     params.estimator.keep_front_end_poses = params.publish_paths;
 #ifdef FAST_LIO_SAM_GNSS

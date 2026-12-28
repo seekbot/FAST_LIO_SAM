@@ -51,8 +51,16 @@ protected:
         filter_.init_dyn_share(ProcessModel, ProcessModelJacobianX, ProcessModelJacobianW,
                                NoMeasurement, 1, limit);
         // Rotated and shifted LiDAR, so that a missing or swapped extrinsic is visible
-        params_.extrinsic_rot << 0.0, 0.0, 1.0, -1.0, 0.0, 0.0, 0.0, -1.0, 0.0;
-        params_.extrinsic_trans = Vector3d(0.26, 0.4, -0.1088);
+        Matrix3d rot;
+        rot << 0.0, 0.0, 1.0, -1.0, 0.0, 0.0, 0.0, -1.0, 0.0;
+        extrinsic_.rot = rot;
+        extrinsic_.trans << 0.26, 0.4, -0.1088;
+    }
+
+    ImuProcessor Processor() const {
+        ImuProcessor processor{ImuProcessorParams()};
+        processor.SetExtrinsic(extrinsic_);
+        return processor;
     }
 
     // Group for scan k with IMU samples up to the scan end; points sample a fixed world landmark
@@ -79,10 +87,10 @@ protected:
 
     Vector3d ToLidar(const Vector3d &world, const double t) const {
         const Vector3d imu = motion_.Rot(t).transpose() * (world - motion_.Pos(t));
-        return params_.extrinsic_rot.transpose() * (imu - params_.extrinsic_trans);
+        return extrinsic_.rot.conjugate() * (imu - extrinsic_.trans);
     }
 
-    ImuProcessorParams params_;
+    Extrinsic extrinsic_;
     Motion motion_;
     Vector3d landmark_ = Vector3d(3.0, 8.0, -4.0);
     Filter filter_;
@@ -95,7 +103,7 @@ TEST_F(ImuProcessorTest, InitialisesGravityAndGyroBiasAtStandstill) {
         imu.gyro = Vector3d(0.01, -0.02, 0.03);
         imu.acc *= 1.02;    // a scale error must not change the size of gravity
     }
-    ImuProcessor processor(params_);
+    ImuProcessor processor = Processor();
     EXPECT_FALSE(processor.initialized());
     ScanCloud out;
     processor.Process(group, filter_, out);
@@ -105,7 +113,7 @@ TEST_F(ImuProcessorTest, InitialisesGravityAndGyroBiasAtStandstill) {
     for (int i = 0; i < 3; i++) {
         EXPECT_NEAR(state.grav[i], motion_.gravity[i], 2e-3);   // IKFoM's length is 9.809
         EXPECT_NEAR(state.bg[i], group.imu[0].gyro[i], 1e-12);
-        EXPECT_NEAR(state.offset_T_L_I[i], params_.extrinsic_trans[i], 1e-12);
+        EXPECT_NEAR(state.offset_T_L_I[i], extrinsic_.trans[i], 1e-12);
     }
 }
 
@@ -115,7 +123,7 @@ TEST_F(ImuProcessorTest, KnownMotionWithExtrinsicIsPredictedAndDeskewed) {
     motion_.move_start = kStart + 2 * kScanPeriod - (kPhase + 0.5) * kImuPeriod;
     motion_.acc = Vector3d(0.5, 2.0, -1.0);
     motion_.gyro = Vector3d(0.3, -0.2, 0.8);
-    ImuProcessor processor(params_);
+    ImuProcessor processor = Processor();
     ScanCloud out;
     processor.Process(Group(0, 1), filter_, out);
     processor.Process(Group(1, 1), filter_, out);
@@ -148,7 +156,7 @@ TEST_F(ImuProcessorTest, PausesAndOverlapsBetweenScansAreDeskewed) {
     const Filter initial = filter_;
     for (const double duration : {0.099, 0.101}) {
         filter_ = initial;
-        ImuProcessor processor(params_);
+        ImuProcessor processor = Processor();
         ScanCloud out;
         double end = 0.0;
         for (int k = 0; k <= 4; k++) {
@@ -180,7 +188,7 @@ TEST_F(ImuProcessorTest, GroupWithoutNewImuIsSkippedAndTheGapIsBridged) {
     motion_.move_start = kStart + 2 * kScanPeriod - (kPhase + 0.5) * kImuPeriod;
     motion_.acc = Vector3d(0.5, 2.0, -1.0);
     motion_.gyro = Vector3d(0.3, -0.2, 0.8);
-    ImuProcessor processor(params_);
+    ImuProcessor processor = Processor();
     ScanCloud out;
     for (int k = 0; k <= 2; k++) {
         EXPECT_TRUE(processor.Process(Group(k, 50), filter_, out));
@@ -227,7 +235,7 @@ TEST_F(ImuProcessorTest, EarliestPointIsMovedOnce) {
     motion_.move_start = kStart + 2 * kScanPeriod - (kPhase + 0.5) * kImuPeriod;
     motion_.acc = Vector3d(0.5, 2.0, -1.0);
     motion_.gyro = Vector3d(0.3, -0.2, 0.8);
-    ImuProcessor processor(params_);
+    ImuProcessor processor = Processor();
     ScanCloud out;
     for (int k = 0; k <= 3; k++) {
         MeasureGroup group = Group(k, 50);

@@ -89,7 +89,7 @@ include/fast_lio_sam/core/        (.cpp mirrored in src/core/ where needed)
   runtime/
     estimator.hpp                 3.8     single-writer facade
     measurement_buffer.hpp        3.9     scans, IMU samples and GNSS positions until a scan is complete
-    estimator_worker.hpp          3.9     owns the estimator and its thread; save requests
+    estimator_worker.hpp          3.9     owns the estimator and its thread; save requests; scans wait for the extrinsic (3.14)
 include/fast_lio_sam/ros/         (mirrored in src/ros/)
   extrinsic_lookup.hpp            3.14    LiDAR pose in the IMU frame from TF, frame names
   lidar_conversion.hpp            3.2.4

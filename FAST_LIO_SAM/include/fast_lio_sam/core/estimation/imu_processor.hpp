@@ -9,6 +9,7 @@
 #include "fast_lio_sam/core/common/measurement.hpp"
 #include "fast_lio_sam/core/common/point_types.hpp"
 #include "fast_lio_sam/core/estimation/filter_state.hpp"
+#include "fast_lio_sam/core/mapping/keyframe_store.hpp"
 
 namespace fast_lio_sam {
 namespace core {
@@ -21,8 +22,6 @@ struct ImuProcessorParams {
     double acc_cov{0.1};            // [(m/s^2)^2] accelerometer noise
     double b_gyr_cov{0.0001};       // [(rad/s^2)^2] gyroscope bias random walk
     double b_acc_cov{0.0001};       // [(m/s^3)^2] accelerometer bias random walk
-    Eigen::Matrix3d extrinsic_rot = Eigen::Matrix3d::Identity();    // LiDAR to IMU
-    Eigen::Vector3d extrinsic_trans = Eigen::Vector3d::Zero();      // [m] LiDAR -> IMU
 };
 
 // Initializes the filter from IMU samples at standstill; afterwards predicts the filter to each
@@ -30,6 +29,8 @@ struct ImuProcessorParams {
 class ImuProcessor {
 public:
     explicit ImuProcessor(const ImuProcessorParams &params);
+
+    void SetExtrinsic(const Extrinsic &extrinsic) { extrinsic_ = extrinsic; }   // before Process
 
     // out: the deskewed scan in the LiDAR frame at the scan end; empty while initializing.
     // Returns false if the group has no IMU sample newer than the last prediction: out is empty and
@@ -55,6 +56,7 @@ private:
     void Deskew_(const state_ikfom &end_state, ScanCloud &cloud) const;
 
     ImuProcessorParams params_;
+    Extrinsic extrinsic_;                   // the filter starts with it
     Eigen::Matrix<double, 12, 12> noise_;   // order: gyro, acc, gyro bias, acc bias
     int num_init_samples_{0};
     Eigen::Vector3d mean_acc_ = Eigen::Vector3d::Zero();    // [m/s^2] at standstill

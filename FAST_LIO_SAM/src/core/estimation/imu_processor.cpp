@@ -61,8 +61,8 @@ void ImuProcessor::Initialize_(const MeasureGroup &group, Filter &filter) {
     state_ikfom state = filter.get_x();
     state.grav = S2(-mean_acc_ / mean_acc_.norm() * kGravity);
     state.bg = mean_gyro_;
-    state.offset_T_L_I = params_.extrinsic_trans;
-    state.offset_R_L_I = params_.extrinsic_rot;
+    state.offset_T_L_I = extrinsic_.trans;
+    state.offset_R_L_I = extrinsic_.rot;
     filter.change_x(state);
 
     // Error state: pos 0, rot 3, extrinsic rot 6 and trans 9, vel 12, bg 15, ba 18, grav 21

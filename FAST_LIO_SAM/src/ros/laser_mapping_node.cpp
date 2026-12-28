@@ -102,6 +102,7 @@ void LaserMappingNode::StartWorker_() {
         OnScanInMap_(estimator, group.lidar_end_time);
     };
     worker_.Start(std::move(hooks));
+    worker_.SetExtrinsic(params_.extrinsic);
 }
 
 void LaserMappingNode::OnLidar_(const sensor_msgs::msg::PointCloud2 &msg) {

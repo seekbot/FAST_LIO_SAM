@@ -22,6 +22,7 @@ struct NodeParams {
     int lidar_type{1};                  // see LidarType; the default is refused
     core::LidarPreprocessorParams preprocessor;
     core::EstimatorParams estimator;
+    core::Extrinsic extrinsic;          // LiDAR pose in the IMU frame
     // GNSS build only: north, east, down frame of the positions in the map frame
     Eigen::Matrix3d gnss_rot = Eigen::Matrix3d::Identity();
     Eigen::Vector3d gnss_trans = Eigen::Vector3d::Zero();       // [m]

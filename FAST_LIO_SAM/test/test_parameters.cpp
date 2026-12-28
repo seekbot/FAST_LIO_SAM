@@ -102,10 +102,10 @@ TEST_F(ParametersTest, EveryParameterReachesItsField) {
     EXPECT_EQ(estimator.imu.acc_cov, 7.5);
     EXPECT_EQ(estimator.imu.b_gyr_cov, 8.5);
     EXPECT_EQ(estimator.imu.b_acc_cov, 9.5);
-    EXPECT_EQ(estimator.imu.extrinsic_trans, Eigen::Vector3d(1, 2, 3));
+    EXPECT_EQ(params.extrinsic.trans, Eigen::Vector3d(1, 2, 3));
     Eigen::Matrix3d expected_rot;       // filled row by row, as the parameter
     expected_rot << 0, -1, 0, 1, 0, 0, 0, 0, 1;
-    EXPECT_EQ(estimator.imu.extrinsic_rot, expected_rot);
+    EXPECT_TRUE(params.extrinsic.rot.isApprox(Eigen::Quaterniond(expected_rot), 1e-15));
 
     EXPECT_EQ(estimator.num_threads, 7);
     EXPECT_EQ(estimator.loop.num_threads, 7);
