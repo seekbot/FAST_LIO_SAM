@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <limits>
 #include <optional>
 
 #include "fast_lio_sam/core/estimation/point_to_plane.hpp"
@@ -27,6 +28,32 @@ ScanPoints Floor(const float height) {
             Point(0.5f, 0.5f, height)};
 }
 
+// Five points around the centre whose squared offsets sum up to s1, s2 and s3 [m^2] along the
+// columns of axes
+ScanPoints Spread(const double s1, const double s2, const double s3,
+                  const Eigen::Matrix3d &axes = Eigen::Matrix3d::Identity(),
+                  const Vector3d &centre = Vector3d(20, -25, -2)) {
+    Eigen::Matrix<double, 5, 3> pattern;    // columns: length 1, mean 0, at right angles
+    pattern.col(0) << -2, -1, 0, 1, 2;
+    pattern.col(1) << 2, -1, -2, -1, 2;
+    pattern.col(2) << -1, 2, 0, -2, 1;
+    pattern.colwise().normalize();
+    const Vector3d lengths = Vector3d(s1, s2, s3).cwiseSqrt();
+    ScanPoints points;
+    for (int i = 0; i < 5; i++) {
+        const Vector3d p =
+            centre + axes * pattern.row(i).transpose().cwiseProduct(lengths);
+        points.push_back(Point(p.x(), p.y(), p.z()));
+    }
+    return points;
+}
+
+// Centre and four points at the distance arm [m]: the nearest points of a regular map grid
+ScanPoints Cross(const float arm) {
+    return {Point(20, -25, -2), Point(20 + arm, -25, -2), Point(20 - arm, -25, -2),
+            Point(20, -25 + arm, -2), Point(20, -25 - arm, -2)};
+}
+
 TEST(PointToPlane, FitsAPlane) {
     const std::optional<Vector4f> plane = FitPlane(Floor(-2.0f));
     ASSERT_TRUE(plane);
@@ -45,6 +72,52 @@ TEST(PointToPlane, RefusesPointsThatAreNotAPlane) {
     EXPECT_FALSE(FitPlane(ScanPoints(5, Point(0, 0, 0))));  // no finite plane
     points.pop_back();
     EXPECT_FALSE(FitPlane(points));             // four points
+}
+
+TEST(PointToPlane, RefusesPointsOnALine) {
+    EXPECT_FALSE(FitPlane(Spread(2.5, 0.0, 0.0)));
+    EXPECT_FALSE(FitPlane(Spread(2.5, 0.0, 0.0, Exp(0.5, -0.3, 0.8))));
+    const ScanPoint a = Point(20, -25, -2);
+    const ScanPoint b = Point(20.5f, -25, -2);
+    EXPECT_FALSE(FitPlane({a, a, a, a, a}));
+    EXPECT_FALSE(FitPlane({a, a, a, a, b}));
+    EXPECT_FALSE(FitPlane({a, a, a, b, b}));
+}
+
+TEST(PointToPlane, NeedsSpreadBeyondALine) {
+    EXPECT_FALSE(FitPlane(Spread(2.5, 0.022, 0.0)));
+    EXPECT_TRUE(FitPlane(Spread(2.5, 0.023, 0.0)));
+    EXPECT_FALSE(FitPlane(Spread(2.5, 0.0, 0.022)));
+    EXPECT_TRUE(FitPlane(Spread(2.5, 0.0, 0.023)));
+    EXPECT_FALSE(FitPlane(Spread(2.5, 0.011, 0.011)));
+    EXPECT_TRUE(FitPlane(Spread(2.5, 0.0115, 0.0115)));
+    // A dense map: good planes are refused below an arm of 105.97 mm
+    EXPECT_FALSE(FitPlane(Cross(0.100f)));  // 0.0200 m^2
+    EXPECT_TRUE(FitPlane(Cross(0.106f)));   // 0.02247 m^2, below a limit rounded to 0.0225
+}
+
+TEST(PointToPlane, SpreadDoesNotDependOnThePose) {
+    for (const Vector3d &angles : {Vector3d(0.5, -0.3, 0.8), Vector3d(-1.2, 0.4, 2.5)}) {
+        const Eigen::Matrix3d axes = Exp(angles.x(), angles.y(), angles.z());
+        for (const Vector3d &centre : {Vector3d(3, 1, -2), Vector3d(-60, 40, 5)}) {
+            EXPECT_FALSE(FitPlane(Spread(2.5, 0.022, 0.0, axes, centre)));
+            EXPECT_TRUE(FitPlane(Spread(2.5, 0.023, 0.0, axes, centre)));
+        }
+    }
+}
+
+// Known gap: equally thick around the line, so the normal is arbitrary, but not a line
+TEST(PointToPlane, AcceptsAThickLine) {
+    EXPECT_TRUE(FitPlane(Spread(0.200, 0.012, 0.012)));
+}
+
+TEST(PointToPlane, RefusesPointsThatAreNotFinite) {
+    for (const float bad : {std::numeric_limits<float>::quiet_NaN(),
+                            std::numeric_limits<float>::infinity()}) {
+        ScanPoints points = Floor(-2.0f);
+        points[2].y = bad;
+        EXPECT_FALSE(FitPlane(points));
+    }
 }
 
 TEST(PointToPlane, GateGrowsWithTheRange) {

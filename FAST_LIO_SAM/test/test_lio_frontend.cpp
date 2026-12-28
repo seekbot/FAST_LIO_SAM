@@ -157,7 +157,7 @@ TEST_F(LioFrontendTest, HandlesMoreThan100000Points) {
     LioFrontend frontend(params);
     Predict(frontend, Vector3d::Zero(), Matrix3d::Identity());
     const Vector3d pos(0.02, 0.01, -0.01);
-    ASSERT_EQ(frontend.ProcessScan(Scan(Vector3d::Zero(), Matrix3d::Identity(), 0.1)),
+    ASSERT_EQ(frontend.ProcessScan(Scan(Vector3d::Zero(), Matrix3d::Identity(), 0.25)),
               ScanResult::kMapStarted);
     ASSERT_EQ(frontend.ProcessScan(Scan(pos, Matrix3d::Identity(), 0.07)), ScanResult::kUpdated);
     EXPECT_GT(frontend.num_matches(), 100000);

@@ -2,12 +2,36 @@
 
 #include <cmath>
 
+#include <Eigen/Eigenvalues>
 #include <Eigen/QR>
 
 #include "fast_lio_sam/core/estimation/so3_math.hpp"
 
 namespace fast_lio_sam {
 namespace core {
+namespace {
+
+// False if the points could lie on a line: the plane could then turn freely around it
+bool SpreadsBeyondLine(const ScanPoints &points) {
+    Eigen::Matrix<double, kNumMatchPoints, 3> offsets;
+    for (int i = 0; i < kNumMatchPoints; i++) {
+        offsets.row(i) << points[i].x, points[i].y, points[i].z;
+    }
+    const Eigen::RowVector3d mean = offsets.colwise().mean();
+    offsets.rowwise() -= mean;
+    const Eigen::Matrix3d scatter = offsets.transpose() * offsets;
+    if (!scatter.allFinite()) {
+        return false;
+    }
+    const Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> solver(scatter, Eigen::EigenvaluesOnly);
+    if (solver.info() != Eigen::Success || !solver.eigenvalues().allFinite()) {
+        return false;
+    }
+    const Eigen::Vector3d spread = solver.eigenvalues().cwiseMax(0.0);  // smallest first
+    return spread(0) + spread(1) >= kMinSpreadOffLine;
+}
+
+}  // namespace
 
 Eigen::Vector3d LidarToWorld(const state_ikfom &state, const Eigen::Vector3d &p_lidar) {
     return state.rot * (state.offset_R_L_I * p_lidar + state.offset_T_L_I) + state.pos;
@@ -15,6 +39,9 @@ Eigen::Vector3d LidarToWorld(const state_ikfom &state, const Eigen::Vector3d &p_
 
 std::optional<Eigen::Vector4f> FitPlane(const ScanPoints &points) {
     if (points.size() < kNumMatchPoints) {
+        return std::nullopt;
+    }
+    if (!SpreadsBeyondLine(points)) {
         return std::nullopt;
     }
     // n * x + d = 0 divided by d: a * x = -1 with a = n / d, one row per point

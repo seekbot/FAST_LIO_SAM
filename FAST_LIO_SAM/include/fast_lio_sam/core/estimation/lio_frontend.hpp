@@ -15,7 +15,6 @@
 namespace fast_lio_sam {
 namespace core {
 
-constexpr double kPointVariance{0.001};     // [m^2] noise of one point-to-plane distance
 constexpr double kConvergedStep{0.001};     // [m, rad, ...] a smaller step counts as converged
 constexpr float kMaxSqMatchDist{5.0f};      // [m^2] to the farthest of the matched map points
 constexpr int kMinScanPoints{5};            // [-] downsampled points needed for an update

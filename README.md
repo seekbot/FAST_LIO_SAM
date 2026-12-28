@@ -203,6 +203,7 @@ versions together.
 | 21 | node class and parameters (P0.5 3.10) | done: `LaserMappingNode` holds topics, services, TF and logging; `ros/parameters` declares the 44 remaining parameters with upstream's names and defaults, `ros/visualization` builds paths, markers and clouds as messages, both with unit tests; `laserMapping.cpp` is only `main` (D41–D43). 4 of 4 replays: all estimator outputs and saved files IDENTICAL to `N_1`; all other published topics equal to those of the 3.9 node under the same subscriptions; one GNSS drive equal to the one of 3.5; 16 startup, 13 save and 8 shutdown cases pass |
 | 22 | behaviour fixes and snapshot LiDAR (P0.5 3.13) | done: D44–D48, one commit each, every one compared with the state before it; 129 unit tests; new reference runs `M_1`–`M_3` instead of `N_1`; one criterion of the map rebuild failed and was accepted by exception (D47); 19 startup and 13 save cases pass |
 | 23 | LiDAR–IMU extrinsic from TF (P0.5 3.14) | done: lookup, frame rules and deadline with unit tests, waiting scans in the worker, 42 parameters left (D49, D50). 138 unit tests; control run with the old numbers IDENTICAL; 17 startup and frame cases, 19 startup and 13 save cases pass |
+| 24 | plane test for map points on a line (P0.5 3.17) | done: `FitPlane` refuses five map points that could lie on a line (D51). 143 unit tests; five replays IDENTICAL to the validated scratch version. New reference runs `P_1`–`P_3` beside `T_1`–`T_3` |
 
 **Differences from `ros1-ref` so far:**
 
@@ -258,6 +259,7 @@ versions together.
 | D48 | **new:** `preprocess.lidar_type: 5` for LiDARs that measure all points at the message stamp, like Gazebo's `gpu_lidar`. Only x, y, z and intensity are read, every point gets 1 µs, and points that are not finite are left out before the decimation. `husky_sim.yaml` uses it | simulated scans can be used without an adapted bag. The raw recording and the adapted `smoke_loop_A` give the same results, IDENTICAL to `M_1` (type 2 on `smoke_loop_A`) |
 | D49 | **behaviour change:** the LiDAR–IMU extrinsic comes from `/tf_static` (`lookupTransform(imu_frame, lidar_frame)`, p_imu = R p_lidar + t). The frame names are those of the first message of each sensor. `mapping.extrinsic_T` and `mapping.extrinsic_R` are removed; a configuration that still sets them is refused at startup. A message whose `frame_id` changes later is refused with an error, mapping goes on | the URDF is the only place for the mounting; a moving joint in between is not accepted. With the old numbers sent through TF, all outputs are IDENTICAL to `M_1`. The URDF's values differ from them by 1.3 µm and 0.0005°; the results then differ by at most 64.9 mm and 0.97° (this drive amplifies tiny differences), same keyframes and loops. New reference runs: `T_1`–`T_3` |
 | D50 | **new:** scans, IMU samples and GNSS positions wait in the worker until the extrinsic is known. From 10 s after the first LiDAR message on (`kExtrinsicTimeout`, computer time), no extrinsic is accepted: one error, exit 1. Empty or equal `frame_id`s of IMU and LiDAR end the node at once. Sensors that really share a frame need two names and an identity transform on `/tf_static` | TF may arrive after the first scans. Checked with TF 3 s late: outputs and consumed measurements the same as without delay. tf2 returns the identity for equal names without knowing the frame |
+| D51 | **behaviour change:** a plane is fitted only if the five map points cannot be explained as a line: the sum of their squared offsets from the main line must reach 0.02246 m² (`kMinSpreadOffLine`, 22.46 × `kPointVariance`; chi-square with 6 degrees of freedom at 99.9 %). Not a parameter | far away, one LiDAR ring has no neighbours, and a plane through points on a line can turn freely around it. Such planes held the heading back at the start of a turn in place: 28 to 41° lost. With the test, on the same two recordings: largest heading error in the turn below 1.1°. On `smoke_loop_A`, error against ground truth: rotation 0.47 instead of 0.88° RMS, position 41 instead of 47 mm RMS. **Three criteria of the comparison with `T_1` FAILED, accepted by exception:** 133.1 mm (limit 100), 2.519° (limit 1.305), 32 of 38 keyframes matched; the six loops are the same. Cost: 0.6 to 0.8 ms per scan on one core. One simulated world and LiDAR, so no general claim |
 
 Build settings are otherwise upstream's: its `CMAKE_BUILD_TYPE "Realese"` matches no build type, so
 the code is compiled with `-O3` and without `NDEBUG` whatever colcon passes, as in ROS 1.
@@ -363,10 +365,19 @@ intensities are not checked; validating them against real drivers is a future co
   10 cm wide strip at x = 10 m are accepted as a wall. Kept as in upstream; frequency not measured.
 - **Deskewing is not validated on a real spinning LiDAR.** Checked with synthetic scans only, because the simulated
   LiDAR is a snapshot; pending until a suitable dataset is available.
-- **Heading is lost at the start of a turn in place** (found in the first live run, 2026-12-28; cause not established). In the
-  `smoke_test` world, turning in place with 0.4 rad/s after a standstill, the estimate stays behind for about 2 s and loses 25 to 30° of heading, although the
-  gyro measures the turn to 0.4°. Afterwards it tracks correctly in the rotated frame; loops do not remove the error. No message is written.
-  Reproduced in a replay. `smoke_loop` (0.25 rad/s while driving) does not show it.
+- **Heading at the start of a turn in place** (found in the first live run, 2026-12-28; the live run stays recorded as failed). Before D51, the estimate
+  stayed behind for about 2 s and lost 28 to 41° in the `smoke_test` world, without a message. First wrong scan traced: 140 of 783 matches,
+  ground points 31 m away whose map points lie on a line, made the whole wrong correction, together with a height pattern of the simulated
+  LiDAR that turns with the robot. D51 prevents this in replays; the live acceptance is still to come. The root cause is formally "not established"
+  (two of four conditions set beforehand were not fully met).
+- **Limits of the plane test (D51):**
+  - More heading drift *before* the turn, at standstill and on the first straight drive: 0.5 to 1.0° instead of 0.1 to 0.2°. Cause not examined.
+  - It refuses lines but does not confirm planes: points that are equally thick around the line pass, although their normal is arbitrary.
+  - **The local map must not be too dense.** The limit is fixed, the spread grows with the square of the point distance. On a regular grid,
+    good planes start to be refused at 0.15 m, and below 0.106 m all are. Keep `filter_size_map` at 0.2 m or more (default 0.5 m; the node does not check it).
+  - At the first standstill, half to three quarters of the matches remain (54 to 71 %); in turns 99 %.
+  - A map that is already turned is not repaired, and with wrong point times the first loss is not prevented (2.6°, recovered later).
+  - The alternative of weighting each match by the uncertainty of its plane also prevented the loss in replays; not implemented.
 - **A snapshot LiDAR read as type 2 does not work.** Without a `time` field, the point times are guessed from the azimuth. On
   `smoke_loop` without times, the estimate stays within 0.3 m of the start while the robot turns by more than 90° and
   drives up to 4 m; there is no error message. Use `lidar_type: 5`. Same behaviour since the ROS 2 port. ROS 1 also gets stuck when the drive starts, but
