@@ -136,7 +136,8 @@ NodeParams LoadParams(rclcpp::Node &node) {
     Declare(node, "point_filter_num", params.preprocessor.point_filter_num);
     if (!IsSupportedLidar(params.lidar_type)) {
         throw std::invalid_argument("preprocess.lidar_type " + std::to_string(params.lidar_type) +
-                                    " is not supported (2 Velodyne, 3 Ouster, 4 RoboSense)");
+                                    " is not supported (2 Velodyne, 3 Ouster,"
+                                    " 4 RoboSense, 5 snapshot (Gazebo gpu_lidar))");
     }
 
     DeclareFrontend(node, params.estimator);

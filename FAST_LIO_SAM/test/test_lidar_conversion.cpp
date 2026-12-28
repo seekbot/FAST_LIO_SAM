@@ -113,6 +113,19 @@ TEST(LidarConversion, OusterFieldsAndNanoseconds) {
     ExpectSecondPoint(out, 2.5f);
 }
 
+// Gazebo's fields; a time in the message is not read
+TEST(LidarConversion, SnapshotHasOneTimeForAllPoints) {
+    core::ScanCloud out;
+    PreprocessScan(TwoPoints().Add<float>("intensity", PointField::FLOAT32, {70.0f, 80.0f})
+                       .Add<uint16_t>("ring", PointField::UINT16, {0, 15}).Build(),
+                   kSnapshot, KeepAll(), out);
+    ExpectSecondPoint(out, 0.001f);
+    PreprocessScan(TwoPoints().Add<float>("intensity", PointField::FLOAT32, {70.0f, 80.0f})
+                       .Add<float>("time", PointField::FLOAT32, {500.0f, 2500.0f}).Build(),
+                   kSnapshot, KeepAll(), out);
+    ExpectSecondPoint(out, 0.001f);
+}
+
 // Without point times the first point of each ring is dropped, so two rings leave no point
 TEST(LidarConversion, RingIsReadFromTheMessage) {
     const PointCloud2 msg = TwoPoints()
@@ -125,7 +138,7 @@ TEST(LidarConversion, RingIsReadFromTheMessage) {
 }
 
 TEST(LidarConversion, EmptyMessagesGiveEmptyResults) {
-    for (const int lidar_type : {kVelodyne, kOuster, kRobosense}) {
+    for (const int lidar_type : {kVelodyne, kOuster, kRobosense, kSnapshot}) {
         core::ScanCloud out;
         PreprocessScan(PointCloud2(), lidar_type, KeepAll(), out);
         EXPECT_TRUE(out.points.empty()) << lidar_type;
@@ -134,7 +147,7 @@ TEST(LidarConversion, EmptyMessagesGiveEmptyResults) {
 
 TEST(LidarConversion, UnsupportedTypesAreRefused) {
     core::ScanCloud out;
-    for (const int lidar_type : {0, 1, 5}) {
+    for (const int lidar_type : {0, 1, 6}) {
         EXPECT_FALSE(IsSupportedLidar(lidar_type));
         EXPECT_THROW(PreprocessScan(PointCloud2(), lidar_type, KeepAll(), out),
                      std::invalid_argument);

@@ -153,6 +153,32 @@ TEST(Ouster, TimesDecimationBlindAndNonFinite) {
     EXPECT_TRUE(out.points.empty());
 }
 
+// Every 2nd finite point: x = 1, 3 and 5; the first one is inside the blind range
+TEST(Snapshot, NonFinitePointsDoNotCountForTheDecimation) {
+    pcl::PointCloud<pcl::PointXYZI> scan;
+    for (const float x : {1.0f, kInf, 2.0f, 3.0f, kNan, -kInf, 4.0f, 5.0f}) {
+        pcl::PointXYZI p;
+        p.x = x;
+        p.intensity = 10.0f * x;
+        scan.push_back(p);
+    }
+    ScanCloud out;
+    LidarPreprocessor(Params(2, 1.5)).Process(scan, out);
+    ExpectConsistentMetadata(out);
+    ASSERT_EQ(out.size(), 2u);
+    EXPECT_FLOAT_EQ(out[0].x, 3.0f);
+    EXPECT_FLOAT_EQ(out[1].x, 5.0f);
+    EXPECT_FLOAT_EQ(out[1].intensity, 50.0f);
+    for (const ScanPoint &point : out) {
+        EXPECT_FLOAT_EQ(point.curvature, kSnapshotTime);
+    }
+
+    scan.resize(2);
+    scan[0].x = kNan;
+    LidarPreprocessor(Params(1, 0.0)).Process(scan, out);
+    EXPECT_TRUE(out.empty());
+}
+
 TEST(Params, ValuesOutsideTheirRangeAreRefused) {
     EXPECT_NO_THROW(LidarPreprocessor(Params(1, 0.0)));
     for (const int invalid : {0, -1}) {

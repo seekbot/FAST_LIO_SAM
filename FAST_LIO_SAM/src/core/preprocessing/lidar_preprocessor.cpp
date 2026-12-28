@@ -109,6 +109,24 @@ void LidarPreprocessor::Process(const pcl::PointCloud<OusterPoint> &scan,
     }
 }
 
+void LidarPreprocessor::Process(const pcl::PointCloud<pcl::PointXYZI> &scan,
+                                ScanCloud &out) const {
+    out.clear();
+    out.is_dense = true;    // only finite points are kept
+    out.reserve(scan.size() / params_.point_filter_num + 1);
+    int num_finite = 0;
+    for (const pcl::PointXYZI &p : scan) {
+        if (!IsFinite(p)) {
+            continue;
+        }
+        if (num_finite % params_.point_filter_num == 0 &&
+            p.x * p.x + p.y * p.y + p.z * p.z > params_.blind * params_.blind) {
+            out.push_back(MakeScanPoint(p, kSnapshotTime));
+        }
+        num_finite++;
+    }
+}
+
 // Point times come from the cloud if its last point has one, otherwise from the azimuth
 template<typename PointT>
 void LidarPreprocessor::ProcessSpinning_(const pcl::PointCloud<PointT> &scan,

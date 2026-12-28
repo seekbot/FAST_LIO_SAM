@@ -20,7 +20,8 @@ void Preprocess(const sensor_msgs::msg::PointCloud2 &msg,
 }  // namespace
 
 bool IsSupportedLidar(const int lidar_type) {
-    return lidar_type == kVelodyne || lidar_type == kOuster || lidar_type == kRobosense;
+    return lidar_type == kVelodyne || lidar_type == kOuster ||
+           lidar_type == kRobosense || lidar_type == kSnapshot;
 }
 
 void PreprocessScan(const sensor_msgs::msg::PointCloud2 &msg, const int lidar_type,
@@ -34,6 +35,9 @@ void PreprocessScan(const sensor_msgs::msg::PointCloud2 &msg, const int lidar_ty
             break;
         case kRobosense:
             Preprocess<core::RobosensePoint>(msg, preprocessor, out);
+            break;
+        case kSnapshot:
+            Preprocess<pcl::PointXYZI>(msg, preprocessor, out);
             break;
         default:
             throw std::invalid_argument("unsupported lidar_type " + std::to_string(lidar_type));

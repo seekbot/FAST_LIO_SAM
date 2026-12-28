@@ -8,8 +8,9 @@
 namespace fast_lio_sam {
 namespace ros {
 
-// Values of the parameter preprocess.lidar_type; 1 (Livox) is not supported
-enum LidarType { kVelodyne = 2, kOuster = 3, kRobosense = 4 };
+// Values of the parameter preprocess.lidar_type; 1 (Livox) is not supported.
+// kSnapshot: all points measured at the message stamp, e.g. Gazebo's gpu_lidar
+enum LidarType { kVelodyne = 2, kOuster = 3, kRobosense = 4, kSnapshot = 5 };
 
 bool IsSupportedLidar(int lidar_type);
 
