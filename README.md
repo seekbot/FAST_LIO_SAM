@@ -363,6 +363,10 @@ intensities are not checked; validating them against real drivers is a future co
   10 cm wide strip at x = 10 m are accepted as a wall. Kept as in upstream; frequency not measured.
 - **Deskewing is not validated on a real spinning LiDAR.** Checked with synthetic scans only, because the simulated
   LiDAR is a snapshot; pending until a suitable dataset is available.
+- **Heading is lost at the start of a turn in place** (found in the first live run, 2026-12-28; cause not established). In the
+  `smoke_test` world, turning in place with 0.4 rad/s after a standstill, the estimate stays behind for about 2 s and loses 25 to 30° of heading, although the
+  gyro measures the turn to 0.4°. Afterwards it tracks correctly in the rotated frame; loops do not remove the error. No message is written.
+  Reproduced in a replay. `smoke_loop` (0.25 rad/s while driving) does not show it.
 - **A snapshot LiDAR read as type 2 does not work.** Without a `time` field, the point times are guessed from the azimuth. On
   `smoke_loop` without times, the estimate stays within 0.3 m of the start while the robot turns by more than 90° and
   drives up to 4 m; there is no error message. Use `lidar_type: 5`. Same behaviour since the ROS 2 port. ROS 1 also gets stuck when the drive starts, but
