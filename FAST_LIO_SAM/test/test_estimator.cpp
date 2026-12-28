@@ -9,6 +9,7 @@
 #include <thread>
 #include <vector>
 
+#include "fast_lio_sam/core/estimation/so3_math.hpp"
 #include "fast_lio_sam/core/runtime/estimator.hpp"
 
 namespace fast_lio_sam {
@@ -60,7 +61,7 @@ protected:
     }
     // World to body
     Matrix3d RotInverse(const double t) const {
-        return Eigen::AngleAxisd(-Yaw(t), Vector3d::UnitZ()).toRotationMatrix();
+        return mount_.transpose() * Eigen::AngleAxisd(-Yaw(t), Vector3d::UnitZ());
     }
 
     // Seen at the scan end, so that nothing has to be deskewed. On the floor and the long walls the
@@ -109,7 +110,7 @@ protected:
             ImuSample imu;
             imu.time = group.lidar_beg_time + (i - 0.5) * kScanPeriod / kImuPerScan;
             imu.acc = RotInverse(imu.time) * Vector3d(AccX(imu.time), 0.0, kGravity);
-            imu.gyro = Vector3d(0.0, 0.0, YawRate(imu.time));
+            imu.gyro = mount_.transpose() * Vector3d(0.0, 0.0, YawRate(imu.time));
             group.imu.push_back(imu);
         }
         group.lidar = Scan(group.lidar_end_time);
@@ -137,6 +138,7 @@ protected:
 
     double reach_{2.0};     // [m]
     double turn_{0.0};      // [rad]
+    Matrix3d mount_ = Matrix3d::Identity();     // sensors to robot
     double period_{4.0};    // [s]
     int next_{0};
 };
@@ -337,23 +339,46 @@ TEST_F(EstimatorTest, LocalMapIsRebuiltAtEveryCorrection) {
 }
 
 // The extrinsic is estimated online here, so it changes between the last keyframe and the save
-TEST_F(EstimatorTest, SnapshotHasTheCurrentExtrinsicAndTheKeptPoses) {
-    for (const bool keep : {true, false}) {
-        next_ = 0;
-        EstimatorParams params = Params();
-        params.frontend.estimate_extrinsic = true;
-        params.keep_front_end_poses = keep;
-        Estimator estimator(params, Ignore);
-        const ScanOutput keyframe = DriveToKeyframe(estimator, 4);
-        const ScanOutput last = Step(estimator);
-        ASSERT_EQ(estimator.KeyframePoses().size(), 4u);
-        ASSERT_NE(keyframe.state.offset_T_L_I, last.state.offset_T_L_I);
-        GraphUpdate flushed;
-        const MapSnapshot snapshot = estimator.TakeSnapshot(flushed);
-        EXPECT_EQ(snapshot.keyframes.extrinsic.trans, Vector3d(last.state.offset_T_L_I));
-        const int updated = next_ - 3;      // all scans but the first three
-        EXPECT_EQ(static_cast<int>(snapshot.front_end_poses.size()), keep ? updated / 10 : 0);
+TEST_F(EstimatorTest, SnapshotHasTheCurrentExtrinsic) {
+    EstimatorParams params = Params();
+    params.frontend.estimate_extrinsic = true;
+    Estimator estimator(params, Ignore);
+    const ScanOutput keyframe = DriveToKeyframe(estimator, 4);
+    const ScanOutput last = Step(estimator);
+    ASSERT_EQ(estimator.KeyframePoses().size(), 4u);
+    ASSERT_NE(keyframe.state.offset_T_L_I, last.state.offset_T_L_I);
+    GraphUpdate flushed;
+    const MapSnapshot snapshot = estimator.TakeSnapshot(flushed);
+    EXPECT_EQ(snapshot.keyframes.extrinsic.trans, Vector3d(last.state.offset_T_L_I));
+}
+
+// The sensors are mounted askew, so that a turn of the robot changes roll, pitch and yaw
+TEST_F(EstimatorTest, SnapshotHasThePoseOfEveryTenthUpdatedScan) {
+    mount_ = Exp(0.6, -0.4, 0.3);
+    turn_ = 0.8;
+    Estimator estimator(Params(), Ignore);
+    std::vector<ScanOutput> updated;
+    std::vector<double> times;
+    for (int i = 0; i < 50 && updated.size() < 35; i++) {
+        const ScanOutput out = Step(estimator);
+        if (out.status == ScanStatus::kUpdated) {
+            updated.push_back(out);
+            times.push_back(End(next_ - 1));
+        }
     }
+    ASSERT_EQ(updated.size(), 35u);
+    GraphUpdate flushed;
+    const PoseCloud kept = estimator.TakeSnapshot(flushed).front_end_poses;
+    ASSERT_EQ(kept.size(), 3u);
+    for (std::size_t i = 0; i < kept.size(); i++) {
+        const state_ikfom &state = updated[10 * i + 9].state;
+        const gtsam::Pose3 pose = ToPose3(kept[i]);
+        EXPECT_EQ(kept[i].time, times[10 * i + 9]);
+        EXPECT_LT((pose.translation() - state.pos).norm(), 1e-6);
+        EXPECT_LT((pose.rotation().matrix() - state.rot.toRotationMatrix()).norm(), 1e-6);
+    }
+    EXPECT_GT(std::min({std::abs(kept[2].roll), std::abs(kept[2].pitch), std::abs(kept[2].yaw)}),
+              0.05f);
 }
 
 // Drives 12 m with GNSS positions and counts those that enter the graph
@@ -413,7 +438,10 @@ protected:
 TEST_F(EstimatorGnssTest, OnePositionEveryFiveMetres) {
     ASSERT_EQ(Drive(), 2);
     EXPECT_EQ(refused_, 0);
-    EXPECT_EQ(saved_.gnss_poses.size(), 65u);
+    ASSERT_EQ(saved_.gnss_poses.size(), 65u);
+    for (const PosePoint &pose : saved_.gnss_poses) {   // no attitude
+        EXPECT_TRUE(pose.roll == 0.0f && pose.pitch == 0.0f && pose.yaw == 0.0f);
+    }
     EXPECT_GT(X(End(used_[0])) - X(kStart), 4.9);
     EXPECT_GT(X(End(used_[1])) - X(End(used_[0])), 4.9);
 }

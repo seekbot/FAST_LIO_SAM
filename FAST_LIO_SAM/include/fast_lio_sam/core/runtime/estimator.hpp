@@ -35,7 +35,6 @@ struct EstimatorParams {
     float max_gnss_var{2.0f};           // [m^2] of the horizontal GNSS position
     float min_pose_variance{25.0f};     // [m^2] GNSS is not used while the pose is more certain
     bool use_gnss_elevation{false};
-    bool keep_front_end_poses{true};    // for saving
 };
 
 // What the back end did, for the log

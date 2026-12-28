@@ -103,7 +103,6 @@ TEST_F(ParametersTest, EveryParameterReachesItsField) {
     EXPECT_EQ(estimator.keyframe_min_dist, 10.5f);
     EXPECT_EQ(estimator.keyframe_min_angle, 11.5f);
     EXPECT_TRUE(estimator.rebuild_map);
-    EXPECT_FALSE(estimator.keep_front_end_poses);       // publish.path_en, as upstream (D35)
     EXPECT_FALSE(estimator.loop.enabled);
     EXPECT_EQ(estimator.loop.freq, 12.5f);
     EXPECT_EQ(estimator.loop.search_radius, 13.5f);
@@ -141,7 +140,6 @@ TEST_F(ParametersTest, EveryParameterReachesItsField) {
     EXPECT_TRUE(second.estimator.rebuild_map);
     EXPECT_TRUE(second.estimator.loop.enabled);
     EXPECT_FALSE(second.estimator.use_gnss_elevation);
-    EXPECT_TRUE(second.estimator.keep_front_end_poses);
 }
 
 TEST_F(ParametersTest, DefaultsAreThoseOfUpstream) {
@@ -153,7 +151,6 @@ TEST_F(ParametersTest, DefaultsAreThoseOfUpstream) {
     EXPECT_TRUE(params.estimator.frontend.estimate_extrinsic);
     EXPECT_FALSE(params.estimator.loop.enabled);
     EXPECT_EQ(params.estimator.loop.voxel_size, 0.2f);
-    EXPECT_TRUE(params.estimator.keep_front_end_poses);
 }
 
 TEST_F(ParametersTest, EnabledRemovedFeaturesAreRefused) {

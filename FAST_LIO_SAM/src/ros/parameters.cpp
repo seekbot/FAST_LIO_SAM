@@ -148,7 +148,6 @@ NodeParams LoadParams(rclcpp::Node &node) {
 
     DeclareFrontend(node, params.estimator);
     DeclareBackend(node, params.estimator);
-    params.estimator.keep_front_end_poses = params.publish_paths;
 #ifdef FAST_LIO_SAM_GNSS
     DeclareExtrinsic(node, "mapping.extrinT_Gnss2Lidar", "mapping.extrinR_Gnss2Lidar",
                      params.gnss_trans, params.gnss_rot);

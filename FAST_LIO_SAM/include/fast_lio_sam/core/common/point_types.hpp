@@ -12,7 +12,8 @@ namespace core {
 using ScanPoint = pcl::PointXYZINormal;
 using ScanCloud = pcl::PointCloud<ScanPoint>;
 
-// Keyframe pose with its time, saved as transformations.pcd
+// Pose with its time: R = Rz(yaw) * Ry(pitch) * Rx(roll).
+// Keyframes are saved like this as transformations.pcd.
 struct EIGEN_ALIGN16 PosePoint {
     PCL_ADD_POINT4D;
     float intensity;    // keyframe index

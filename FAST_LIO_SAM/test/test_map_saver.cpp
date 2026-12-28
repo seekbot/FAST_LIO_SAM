@@ -87,7 +87,7 @@ TEST_F(MapSaver, PoseFilesHoldOneMatrixPerLine) {
     MapSnapshot snapshot = OneKeyframe({});
     snapshot.keyframes.poses.push_back(Pose(-1.0f, 0.0f, 0.0f, 0.0f, 2.5));
     PosePoint turned = Pose(0.0f, 0.0f, 3.0f, 0.0f, 0.0);
-    turned.roll = kHalfPi;      // rotation vector (pi/2, 0, 0)
+    turned.roll = kHalfPi;
     snapshot.front_end_poses.push_back(turned);
     SavePoses(directory_, snapshot);
     EXPECT_EQ(ReadText(Path("optimized_pose.txt")),
@@ -103,6 +103,28 @@ TEST_F(MapSaver, PoseFilesHoldOneMatrixPerLine) {
               "0.000000 1.000000 -0.000000 3.000000\n");
     ASSERT_TRUE(Exists("gnss_pose.txt"));
     EXPECT_EQ(ReadText(Path("gnss_pose.txt")), "");
+}
+
+// R = Rz(1.5) * Ry(-0.2) * Rx(0.1), calculated by hand. As a rotation vector, the same numbers
+// give another matrix; with a single angle both agree.
+TEST_F(MapSaver, PoseFilesHoldTheAttitudeOfThePose) {
+    PosePoint pose = Pose(1.0f, 2.0f, 0.5f, 1.5f, 1.5);
+    pose.roll = 0.1f;
+    pose.pitch = -0.2f;
+    MapSnapshot snapshot;
+    snapshot.keyframes.poses.push_back(pose);
+    snapshot.front_end_poses.push_back(pose);
+    snapshot.gnss_poses.push_back(Pose(4.0f, 5.0f, 6.0f, 0.0f, 1.5));
+    SavePoses(directory_, snapshot);
+    const std::string line = "0.069327 -0.993915 0.085600 1.000000 "
+                             "0.977611 0.050600 -0.204244 2.000000 "
+                             "0.198669 0.097843 0.975170 0.500000\n";
+    EXPECT_EQ(ReadText(Path("optimized_pose.txt")), line);
+    EXPECT_EQ(ReadText(Path("without_optimized_pose.txt")), line);
+    EXPECT_EQ(ReadText(Path("gnss_pose.txt")),
+              "1.000000 0.000000 0.000000 4.000000 "
+              "0.000000 1.000000 0.000000 5.000000 "
+              "0.000000 0.000000 1.000000 6.000000\n");
 }
 
 TEST_F(MapSaver, KeyframesAreStoredExactly) {

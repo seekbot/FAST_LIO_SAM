@@ -7,7 +7,7 @@
 #include <pcl/filters/voxel_grid.h>
 #include <pcl/io/pcd_io.h>
 
-#include "fast_lio_sam/core/estimation/so3_math.hpp"
+#include "fast_lio_sam/core/mapping/loop_closer.hpp"
 
 namespace fast_lio_sam {
 namespace core {
@@ -21,8 +21,9 @@ void WritePoses(const std::string &path, const PoseCloud &poses) {
     }
     file << std::fixed;
     for (const PosePoint &pose : poses) {
-        const Eigen::Matrix3d R = Exp(double(pose.roll), double(pose.pitch), double(pose.yaw));
-        const Eigen::Vector3d t(pose.x, pose.y, pose.z);
+        const gtsam::Pose3 transform = ToPose3(pose);
+        const Eigen::Matrix3d R = transform.rotation().matrix().array() + 0.0;  // no -0
+        const Eigen::Vector3d t = transform.translation();
         for (int row = 0; row < 3; row++) {
             file << R(row, 0) << ' ' << R(row, 1) << ' ' << R(row, 2) << ' ' << t(row)
                  << (row < 2 ? ' ' : '\n');

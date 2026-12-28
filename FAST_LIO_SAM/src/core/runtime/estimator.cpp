@@ -7,8 +7,6 @@
 
 #include <Eigen/Geometry>
 
-#include "fast_lio_sam/core/estimation/so3_math.hpp"
-
 namespace fast_lio_sam {
 namespace core {
 namespace {
@@ -108,18 +106,9 @@ ScanOutput Estimator::ProcessScan(const MeasureGroup &group) {
     out.state = frontend_.filter().get_x();
 
     num_updated_scans_++;
-    if (params_.keep_front_end_poses && num_updated_scans_ % kFrontendPosePeriod == 0) {
-        const Eigen::Vector3d rot_vector = Log(out.state.rot.toRotationMatrix());
-        PosePoint kept;
-        kept.x = out.state.pos(0);
-        kept.y = out.state.pos(1);
-        kept.z = out.state.pos(2);
-        kept.intensity = 0.0f;
-        kept.roll = rot_vector(0);
-        kept.pitch = rot_vector(1);
-        kept.yaw = rot_vector(2);
-        kept.time = group.lidar_end_time;
-        front_end_poses_.push_back(kept);
+    if (num_updated_scans_ % kFrontendPosePeriod == 0) {
+        front_end_poses_.push_back(ToKeyframePoses(out.state));
+        front_end_poses_.back().time = group.lidar_end_time;
     }
     use_matches_ = !(group.lidar_beg_time - *first_scan_time_ < kMapFilterDelay);
     scan_waits_for_map_ = true;

@@ -13,8 +13,8 @@ constexpr float kMinMapVoxelSize{0.01f};        // [m] smallest supported voxel 
 // Everything a save needs, copied on the estimator thread; the clouds are shared and never change
 struct MapSnapshot {
     KeyframeSnapshot keyframes;     // extrinsic: at the time of the save
-    PoseCloud front_end_poses;      // every 10th; roll, pitch, yaw hold a rotation vector [rad]
-    PoseCloud gnss_poses;           // roll, pitch, yaw hold a rotation vector [rad]
+    PoseCloud front_end_poses;      // of every 10th updated scan
+    PoseCloud gnss_poses;           // positions only, roll, pitch and yaw are 0
 };
 
 struct MapSaveParams {
