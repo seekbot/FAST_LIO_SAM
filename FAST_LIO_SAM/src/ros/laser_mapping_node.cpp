@@ -12,7 +12,9 @@
 #include <std_msgs/msg/header.hpp>
 #include <tf2/LinearMath/Quaternion.h>
 #include <tf2/LinearMath/Transform.h>
+#include <tf2/exceptions.hpp>
 #include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
+#include <tf2_ros/qos.hpp>
 
 #include "fast_lio_sam/ros/extrinsic_lookup.hpp"
 #include "fast_lio_sam/ros/lidar_conversion.hpp"
@@ -25,12 +27,12 @@
 namespace fast_lio_sam {
 namespace ros {
 
-LaserMappingNode::LaserMappingNode(const rclcpp::NodeOptions &options,
-                                   const std::atomic<bool> &shutdown)
+LaserMappingNode::LaserMappingNode(const rclcpp::NodeOptions &options)
     : Node("laserMapping", options),
       params_(LoadParams(*this)),
-      shutdown_(shutdown),
       preprocessor_(params_.preprocessor),
+      sensor_group_(create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive)),
+      save_group_(create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive)),
       prediction_log_(std::string(ROOT_DIR) + "Log/mat_pre.txt"),
       worker_(params_.estimator, [this](const core::LoopEvent event, const core::LoopPass &pass) {
           OnLoopEvent_(event, pass);
@@ -43,10 +45,22 @@ LaserMappingNode::LaserMappingNode(const rclcpp::NodeOptions &options,
     Advertise_();
     Subscribe_();
     StartWorker_();
+    shutdown_callback_ = get_node_base_interface()->get_context()->add_pre_shutdown_callback(
+        [this] { Stop_(); });
 }
 
 LaserMappingNode::~LaserMappingNode() {
-    worker_.Stop();
+    // waits if the callback runs in another thread
+    get_node_base_interface()->get_context()->remove_pre_shutdown_callback(shutdown_callback_);
+    Stop_();
+}
+
+void LaserMappingNode::Stop_() {
+    std::call_once(stopped_, [this] {
+        cancel_saves_ = true;       // before the gate: a waiting save must leave it
+        gate_->Close();
+        worker_.Stop();
+    });
 }
 
 // Names without a leading slash: they follow the namespace of the node
@@ -70,33 +84,67 @@ void LaserMappingNode::Advertise_() {
     tf_broadcaster_ = std::make_unique<tf2_ros::TransformBroadcaster>(*this);
 }
 
+// The callbacks use the node only inside the gate: an executor can start them at any time
+template <typename MessageT>
+typename rclcpp::Subscription<MessageT>::SharedPtr LaserMappingNode::SubscribeSensor_(
+    const std::string &topic, const rclcpp::QoS &qos,
+    void (LaserMappingNode::*on_message)(const MessageT &)) {
+    rclcpp::SubscriptionOptions options;
+    options.callback_group = sensor_group_;
+    return create_subscription<MessageT>(
+        topic, qos,
+        [this, gate = gate_, on_message](const typename MessageT::ConstSharedPtr &msg) {
+            gate->Run([&] { RunSensorCallback_([&] { (this->*on_message)(*msg); }); });
+        },
+        options);
+}
+
+template <typename ServiceT>
+typename rclcpp::Service<ServiceT>::SharedPtr LaserMappingNode::CreateSaveService_(
+    const std::string &name, bool (LaserMappingNode::*save)(const typename ServiceT::Request &)) {
+    return create_service<ServiceT>(
+        name,
+        [this, gate = gate_, save](const std::shared_ptr<rclcpp::Service<ServiceT>> service,
+                                   const std::shared_ptr<rmw_request_id_t> id,
+                                   const std::shared_ptr<typename ServiceT::Request> request) {
+            gate->Run([&] {
+                typename ServiceT::Response response;
+                if (failed_) {
+                    RCLCPP_ERROR(get_logger(), "Not saved: the start of the node failed");
+                } else {
+                    response.success = (this->*save)(*request);
+                }
+                // Sent here, before the middleware can close, and only once. A failure leaves the
+                // save as it is.
+                try {
+                    service->send_response(*id, response);
+                } catch (const std::exception &error) {
+                    RCLCPP_ERROR(get_logger(), "Sending the answer of %s failed (success: %s): %s",
+                                 service->get_service_name(), response.success ? "true" : "false",
+                                 error.what());
+                }
+            });
+        },
+        rclcpp::ServicesQoS(), save_group_);
+}
+
 void LaserMappingNode::Subscribe_() {
-    tf_listener_ = std::make_unique<tf2_ros::TransformListener>(
-        transforms_, this, false, tf2_ros::DynamicListenerQoS(), tf2_ros::StaticListenerQoS(),
-        rclcpp::SubscriptionOptions(), rclcpp::SubscriptionOptions(), true);    // static only
-    extrinsic_timer_ = create_wall_timer(kExtrinsicPeriod, [this] { LookUpExtrinsic_(); });
-    lidar_sub_ = create_subscription<sensor_msgs::msg::PointCloud2>(
-        params_.lidar_topic, 200000,
-        [this](const sensor_msgs::msg::PointCloud2::ConstSharedPtr &msg) { OnLidar_(*msg); });
-    imu_sub_ = create_subscription<sensor_msgs::msg::Imu>(
-        params_.imu_topic, 200000,
-        [this](const sensor_msgs::msg::Imu::ConstSharedPtr &msg) { OnImu_(*msg); });
+    tf_static_sub_ = SubscribeSensor_("/tf_static", tf2_ros::StaticListenerQoS(),
+                                      &LaserMappingNode::OnStaticTransforms_);
+    extrinsic_timer_ = create_wall_timer(
+        kExtrinsicPeriod,
+        [this, gate = gate_] {
+            gate->Run([&] { RunSensorCallback_([&] { LookUpExtrinsic_(); }); });
+        },
+        sensor_group_);
+    lidar_sub_ = SubscribeSensor_(params_.lidar_topic, 200000, &LaserMappingNode::OnLidar_);
+    imu_sub_ = SubscribeSensor_(params_.imu_topic, 200000, &LaserMappingNode::OnImu_);
 #ifdef FAST_LIO_SAM_GNSS
     gnss_ = std::make_shared<GnssProcess>();
-    gnss_sub_ = create_subscription<sensor_msgs::msg::NavSatFix>(
-        params_.gnss_topic, 200000,
-        [this](const sensor_msgs::msg::NavSatFix::ConstSharedPtr &msg) { OnGnss_(*msg); });
+    gnss_sub_ = SubscribeSensor_(params_.gnss_topic, 200000, &LaserMappingNode::OnGnss_);
 #endif
-    save_map_srv_ = create_service<srv::SaveMap>(
-        "save_map", [this](const std::shared_ptr<srv::SaveMap::Request> request,
-                           std::shared_ptr<srv::SaveMap::Response> response) {
-            response->success = SaveMap_(*request);
-        });
-    save_pose_srv_ = create_service<srv::SavePose>(
-        "save_pose", [this](const std::shared_ptr<srv::SavePose::Request> request,
-                            std::shared_ptr<srv::SavePose::Response> response) {
-            response->success = SavePoses_(*request);
-        });
+    save_map_srv_ = CreateSaveService_<srv::SaveMap>("save_map", &LaserMappingNode::SaveMap_);
+    save_pose_srv_ = CreateSaveService_<srv::SavePose>("save_pose", &LaserMappingNode::SavePoses_);
 }
 
 void LaserMappingNode::StartWorker_() {
@@ -111,6 +159,29 @@ void LaserMappingNode::StartWorker_() {
     worker_.Start(std::move(hooks));
 }
 
+// std::runtime_error: the start failed. One error, the data that follows is ignored.
+void LaserMappingNode::RunSensorCallback_(const std::function<void()> &callback) {
+    if (failed_) {
+        return;
+    }
+    try {
+        callback();
+    } catch (const std::runtime_error &error) {
+        RCLCPP_FATAL(get_logger(), "%s", error.what());
+        failed_ = true;
+    }
+}
+
+void LaserMappingNode::OnStaticTransforms_(const tf2_msgs::msg::TFMessage &msg) {
+    for (const geometry_msgs::msg::TransformStamped &transform : msg.transforms) {
+        try {
+            transforms_.setTransform(transform, "/tf_static", true);
+        } catch (const tf2::TransformException &error) {
+            RCLCPP_ERROR(get_logger(), "Transform refused: %s", error.what());
+        }
+    }
+}
+
 // Until the extrinsic is known. The measurements wait in the worker.
 void LaserMappingNode::LookUpExtrinsic_() {
     if (lidar_frame_.empty()) {
@@ -121,7 +192,7 @@ void LaserMappingNode::LookUpExtrinsic_() {
     if (extrinsic) {
         worker_.SetExtrinsic(*extrinsic);
         extrinsic_timer_->cancel();
-        tf_listener_.reset();
+        tf_static_sub_.reset();
         RCLCPP_INFO(get_logger(), "Extrinsic from TF: %s in %s", lidar_frame_.c_str(),
                     imu_frame_.c_str());
     }
@@ -227,7 +298,7 @@ std::string LaserMappingNode::MakeSaveDir_(const std::string &destination) const
 
 // Copied by the estimator thread between two scans; nothing if it did not begin
 std::optional<core::SavedState> LaserMappingNode::RequestSnapshot_() {
-    std::optional<core::SavedState> saved = worker_.RequestSnapshot(shutdown_);
+    std::optional<core::SavedState> saved = worker_.RequestSnapshot(cancel_saves_);
     if (saved) {
         LogGraphUpdate_(saved->flushed);
     }

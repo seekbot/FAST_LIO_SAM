@@ -32,10 +32,11 @@
 // CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
 // ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 // POSSIBILITY OF SUCH DAMAGE.
-#include <atomic>
-#include <csignal>
+#include <chrono>
+#include <cstddef>
 #include <memory>
 #include <stdexcept>
+#include <thread>
 
 #include <rclcpp/rclcpp.hpp>
 
@@ -43,54 +44,36 @@
 
 namespace {
 
-// Set by the signal handler, in any thread
-std::atomic<int> exit_signal{0};
-std::atomic<bool> shutdown_request{false};      // cancels waiting saves
-static_assert(std::atomic<int>::is_always_lock_free &&
-              std::atomic<bool>::is_always_lock_free);
-
-// May interrupt any thread, therefore only sets the flags
-void SigHandle(int sig) {
-    exit_signal = sig;
-    shutdown_request = true;
-}
+constexpr std::size_t kNumExecutorThreads{2};   // one per callback group of the node
+constexpr std::chrono::milliseconds kCheckPeriod{50};       // for a failed start
 
 }  // namespace
 
 int main(int argc, char **argv) {
-    rclcpp::init(argc, argv);
+    rclcpp::init(argc, argv);       // SIGINT and SIGTERM shut ROS down
     const rclcpp::Logger logger = rclcpp::get_logger("laserMapping");
     std::shared_ptr<fast_lio_sam::ros::LaserMappingNode> node;
     try {
-        node = std::make_shared<fast_lio_sam::ros::LaserMappingNode>(
-            rclcpp::NodeOptions(), shutdown_request);
+        node = std::make_shared<fast_lio_sam::ros::LaserMappingNode>(rclcpp::NodeOptions());
     } catch (const std::invalid_argument &error) {
         RCLCPP_FATAL(logger, "%s", error.what());
         rclcpp::shutdown();
         return 1;
     }
 
-    std::signal(SIGINT, SigHandle);
-    std::signal(SIGTERM, SigHandle);
-    rclcpp::executors::SingleThreadedExecutor executor;
+    rclcpp::executors::MultiThreadedExecutor executor(rclcpp::ExecutorOptions(),
+                                                      kNumExecutorThreads);
     executor.add_node(node);
-    rclcpp::WallRate rate(5000);
-    int exit_code = 0;
-    try {
-        while (exit_signal == 0 && rclcpp::ok()) {
-            executor.spin_some();
-            rate.sleep();
-        }
-    } catch (const std::runtime_error &error) {
-        RCLCPP_FATAL(logger, "%s", error.what());
-        exit_code = 1;
+    std::thread spinner([&executor] { executor.spin(); });
+    while (rclcpp::ok() && !node->failed()) {
+        rclcpp::sleep_for(kCheckPeriod);
     }
-    if (exit_signal != 0) {
-        RCLCPP_WARN(logger, "catch sig %d", exit_signal.load());
-    }
+    executor.cancel();
+    spinner.join();
 
+    const int exit_code = node->failed() ? 1 : 0;
     executor.remove_node(node);
-    node.reset();       // finishes the scan in progress, before ROS shuts down
+    node.reset();
     rclcpp::shutdown();
     return exit_code;
 }

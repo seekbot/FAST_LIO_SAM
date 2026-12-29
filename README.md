@@ -141,7 +141,7 @@ flowchart LR
   E -->|keyframes| K[LoopCloser worker]
   K -->|LoopConstraint| E
   R[save request] --> E
-  E -->|MapSnapshot| S["service thread: SavePoses, SaveMap"] --> F[(files)]
+  E -->|MapSnapshot| S["save callback: SavePoses, SaveMap"] --> F[(files)]
 ```
 
 - **Preprocessing runs in the LiDAR callback**, before buffering. The estimator receives filtered scans
@@ -159,14 +159,24 @@ flowchart LR
 |---|---|
 | filter, local map, pose graph, keyframes, waiting GNSS factors | estimator thread; the `EstimatorWorker` owns the `Estimator`, the node sees it only as `const` inside the hooks |
 | last state, paths, `mat_pre.txt` | estimator thread (hooks of `LaserMappingNode`) |
-| message checks, GNSS origin and conversion, file writing | main thread: executor with callbacks and services |
+| message checks, frame names, extrinsic lookup, GNSS origin and conversion | callback group of the sensors: LiDAR, IMU, GNSS, `/tf_static`, extrinsic timer; one at a time |
+| save directory, file writing, answer of the service | callback group of the saves: `/save_pose`, `/save_map`; one at a time |
 | waiting measurements, save requests, stop flag | all, under the one mutex of the `EstimatorWorker`; never held while estimating, publishing or writing |
 | candidate search and ICP | loop worker, on copies |
 
-- **During a save** the estimator goes on with the measurements that are already buffered. New messages wait in the
-  middleware until the files are written, because the services share the executor with the sensor callbacks (until 3.11).
-- **At shutdown** the scan in progress is finished, buffered measurements are dropped, a save that has not begun is
-  refused, and one that has begun still writes its files.
+- **During a save** sensor messages are received and mapping goes on (D56). This needs an executor with at least two
+  threads, like the one of `fastlio_sam_mapping`; with one thread, new messages wait until the files are written.
+- **Several save requests** are handled one after the other, writing included, each with its own snapshot. The 20 s
+  limit (D38) starts when a request is taken up. At most 10 wait per service, then the middleware drops the oldest.
+- **When the node closes** (Ctrl-C, `SIGTERM`, or destroyed; D57):
+
+```mermaid
+flowchart LR
+  A["waiting saves<br/>are refused"] --> B["gate closes: no new callback,<br/>running ones finish, a save with<br/>its files and its answer"] --> C["estimator thread:<br/>scan in progress finished,<br/>buffered data dropped"] --> D["middleware closes,<br/>node destroyed"]
+```
+
+  A request that arrives after closing began gets no answer. No callback may call `rclcpp::shutdown()` or destroy its
+  own node: closing waits for the callback.
 
 ## ROS 2 port (branch `ros2`, in progress)
 
@@ -206,7 +216,7 @@ versions together.
 | 23 | LiDAR–IMU extrinsic from TF (P0.5 3.14) | done: lookup, frame rules and deadline with unit tests, waiting scans in the worker, 42 parameters left (D49, D50). 138 unit tests; control run with the old numbers IDENTICAL; 17 startup and frame cases, 19 startup and 13 save cases pass |
 | 24 | plane test for map points on a line (P0.5 3.17) | done: `FitPlane` refuses five map points that could lie on a line (D51). 143 unit tests; five replays IDENTICAL to the validated scratch version. New reference runs `P_1`–`P_3` beside `T_1`–`T_3` |
 | 25 | correct saving (P0.5 3.12) | done: attitudes, front-end poses, answer of `/save_pose`, save directory, poses and map of one state (D52–D55). 146 unit tests, 29 save cases. New reference runs `W_2`–`W_4` beside `P_1`–`P_3`: only the declared differences in two pose files. Three `/save_map` calls while driving: every set consistent and complete for its own moment |
-| 26 | executor, callback groups, component (P0.5 3.11) | in progress: `CallbackGate` with 4 unit tests (150 in all); the node does not use it yet |
+| 26 | executor, callback groups, component (P0.5 3.11) | in progress. Done: `CallbackGate` (150 unit tests in all); two callback groups and two executor threads, orderly closing, answers sent by the node itself (D56–D60). One replay IDENTICAL to `W_2`; 13 closing cases, 8 cases with a failing or late answer. To do: component; measurements of latency, load and concurrent saves; ThreadSanitizer |
 
 **Differences from `ros1-ref` so far:**
 
@@ -217,7 +227,7 @@ versions together.
 | D3 | GNSS input behind the CMake option `FAST_LIO_SAM_GNSS` (default `OFF`); with it on, GeographicLib is needed (Ubuntu's find module in `/usr/share/cmake/geographiclib`); the GNSS parameters are declared either way | GeographicLib is not in the image |
 | D4 | service types `SaveMap` and `SavePose` (were `save_map`, `save_pose`); service names and fields unchanged | ROS 2 interface names must be CamelCase |
 | D5 | no Python link, no `matplotlibcpp.h` search, no `#include <Python.h>` | nothing uses them |
-| D6 | one `SingleThreadedExecutor` with `spin_some()` in the main loop; both loops sleep on wall-clock rates (`rclcpp::WallRate`) | ROS 2 API; loops and services no longer stall when the bag clock stops (U2) |
+| D6 | one `SingleThreadedExecutor` with `spin_some()` in the main loop; both loops sleep on wall-clock rates (`rclcpp::WallRate`) | ROS 2 API; loops and services no longer stall when the bag clock stops (U2). The executor was replaced by D56 |
 | D7 | data shared by the main and loop threads under `mtx`: a new keyframe's poses, cloud and LiDAR–IMU extrinsic, and after a loop the correction of all keyframe poses, are published in one locked block in `saveKeyFramesAndFactor` (`correctPoses` only rebuilds the path); `addLoopFactor` swaps the loop queues out under the lock; the scan end time is published under the lock; the loop thread copies poses, clouds, scan time and extrinsic in one locked snapshot and runs ICP outside the lock; `transformPointCloud` takes the extrinsic as parameters; `startFlag` is `std::atomic<bool>`. With `extrinsic_est_en: true` the loop thread uses the extrinsic of the latest keyframe (upstream read the current state without a lock). Since P0.5 3.5 the keyframes are in `KeyframeStore` with its own lock: one `Publish` call per keyframe, and the loop thread takes its snapshot together with the scan time under `mtx` (lock order: `loopPassMtx`, `mtx`, store); `TransformCloud` replaces `transformPointCloud`. Since P0.5 3.6 both locks are private members of `LoopCloser` (`pass_mutex_` for `loopPassMtx`, `mutex_` for `mtx`, same order), the queue and the scan time are behind `TakeLoops` and `SetScanTime`, and `Stop` replaces `startFlag`. Since P0.5 3.8 `Estimator` owns `KeyframeStore` and `LoopCloser`; its destructor ends the worker | upstream data races (U6): ThreadSanitizer finds 40 main/loop races before and 0 after; snapshot checks clean on 20 instrumented replays and on one with `extrinsic_est_en: true` |
 | D8 | stamps converted by `StampToSec` / `SecToStamp` in `ros/message_conversion.hpp`, which copy ROS 1's `toSec()` / `fromSec()` arithmetic (identical on 565,567 test values); `ROS_ASSERT` becomes `assert` (active, as upstream builds without `NDEBUG`) | rclcpp's own `seconds()` differs from ROS 1 in the last bit for 24.6 % of random stamps |
 | D9 | publishers and subscribers keep upstream's topics and depths (reliable, volatile) | match the recorded bag's QoS |
@@ -247,7 +257,7 @@ versions together.
 | D32 | **invalid input:** with loop closure enabled, the node stops at startup with exit 1 unless `loopClosureFrequency` and `mappingSurfLeafSize` are finite and above 0, the clock can represent the resulting period, and `historyKeyframeSearchNum` is not negative | such values gave an unusable worker period, voxel grid or an always empty submap. 10 of 10 startup cases. Valid configurations are unchanged |
 | D33 | **invalid input:** `/save_map` is refused (error in the log, `success: False`) if the voxel size it would use is not finite or below 0.01 m, the supported minimum. This covers the requested `resolution` and, for 0, `mappingSurfLeafSize`. Both services are refused if `HOME` is not set. Checked before pending loops are flushed or a file is opened | undefined behaviour in PCL's voxel filter and in the path before |
 | D34 | **failed saves:** a file that cannot be opened, written or closed gives one error in the log and `success: False`; the node goes on. Files written before stay. The line counting clouds during a map save is gone | `/save_map` ended the node with an uncaught exception, `/save_pose` did not notice failed writes |
-| D36 | the signal handler only stores the signal in lock-free atomics; the main loop logs `catch sig` | the signal can interrupt any thread, also one that is logging or allocating |
+| D36 | *(replaced by D57)* the signal handler only stores the signal in lock-free atomics; the main loop logs `catch sig` | the signal can interrupt any thread, also one that is logging or allocating |
 | D37 | `map_global_optimized` is stamped with the last processed scan | before: the last scan looked at, which could still wait for IMU data |
 | D38 | a save that the estimator has not begun within 20 s, or before shutdown, is refused: error in the log, `success: False`, nothing flushed or written. A begun save is always finished | the services now wait for another thread |
 | D39 | **bug fix:** when the LiDAR time goes back, waiting scans are dropped together with their times, and the mean scan duration starts again | before, every later scan got the time of an older one. Not full support of a clock reset: filter and graph keep their state |
@@ -267,6 +277,11 @@ versions together.
 | D53 | **bug fix:** `without_optimized_pose.txt` is filled whatever `publish.path_en` is | upstream kept these poses only while publishing paths; the file was empty otherwise |
 | D54 | **bug fix, U1 and U9:** `/save_pose` answers `success: True` if all files were written. Both services save into `$HOME/<destination>`, or `$HOME/<savePCDDirectory>` for an empty destination, and create the directory. `maps` and `/maps` mean the same. **A `..` in the path is refused**, before anything is created or loops are inserted | upstream answered `False` always, needed an existing directory and joined `$HOME` and the text without a `/`. With automatic creation, `..` could write outside `$HOME`; `/../x` worked before if the directory existed. Only the text of the path is checked: symbolic links are followed as before, so a link inside `$HOME` can lead outside |
 | D55 | **new:** `/save_map` also writes the three pose files, from the same copy of the state as the map. It overwrites pose files in the same directory | poses and map from two calls could describe two different states while driving |
+| D56 | **behaviour change:** two callback groups, sensors and saves, in a `MultiThreadedExecutor` with two threads (one per group, not a parameter). Within a group nothing overlaps | before, one thread ran every callback, so no sensor message was received while a save wrote its files |
+| D57 | **behaviour change:** SIGINT and SIGTERM are handled by `rclcpp` (`signal_handler(SIGINT/SIGTERM)` in the log instead of `catch sig`). Before the middleware closes, the node cancels waiting saves, closes a gate (`CallbackGate`) that keeps late callbacks out and waits for the running ones, and stops the estimator thread; the destructor does the same, once in all | an executor can start a callback, or still be in one, while the node goes away. A save that has begun is finished, and its client gets the answer |
+| D58 | **behaviour change:** a failed start (no extrinsic in time, unusable frame names: D49, D50) no longer throws out of a callback. One `FATAL`; the node ignores sensor data and refuses saves. `fastlio_sam_mapping` still ends with exit 1 | an exception would end every node of a shared process |
+| D59 | `/tf_static` is read by an own subscription of the sensor group, with the same QoS as `tf2_ros::TransformListener`; it ends when the extrinsic is known | the callback of the listener belongs to the listener, not to the node: it could still be started after the listener was destroyed. Not observed |
+| D60 | **bug fix:** the node sends the answer of a save itself, and only once. If sending fails, there is one error with the service, the outcome of the save and the reason; files and mapping are not affected | `rclcpp` throws if sending fails for any reason but a timeout, and ended the node. A second attempt cannot help: `rmw_zenoh_cpp` 0.6.10 has then forgotten the request, sends nothing and reports success |
 
 Build settings are otherwise upstream's: its `CMAKE_BUILD_TYPE "Realese"` matches no build type, so
 the code is compiled with `-O3` and without `NDEBUG` whatever colcon passes, as in ROS 1.
@@ -369,6 +384,10 @@ intensities are not checked; validating them against real drivers is a future co
   no step outside the reference's spread). Repeated saves during mapping and live Gazebo operation are not
   validated.
 - The flush for a save runs on the estimator thread between two scans, whichever thread the services use (from 3.9).
+- **An answer that could not be sent is lost** (D60). The client gets no message about it, so it needs its own time limit;
+  the log of the node says whether the save succeeded.
+- **A failing `publish()` is not handled** (found in the source of `rclcpp`, not tested): it throws. In the estimator thread this
+  would end the node, in `/save_map` it would turn a finished save into `success: False`. The same before 3.11.
 - **Planes through the world origin** cannot be represented by the plane fit (upstream's `n·x + d = 0` divided by `d`). They
   are usually refused, but a plane with a wrong normal can pass the 0.1 m check: five floor points at z = 0 in a
   10 cm wide strip at x = 10 m are accepted as a wall. Kept as in upstream; frequency not measured.

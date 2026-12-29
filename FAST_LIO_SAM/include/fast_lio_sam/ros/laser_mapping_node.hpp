@@ -4,7 +4,9 @@
 #include <atomic>
 #include <chrono>
 #include <fstream>
+#include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 
@@ -16,11 +18,12 @@
 #include <sensor_msgs/msg/nav_sat_fix.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <tf2/buffer_core.hpp>
+#include <tf2_msgs/msg/tf_message.hpp>
 #include <tf2_ros/transform_broadcaster.h>
-#include <tf2_ros/transform_listener.hpp>
 #include <visualization_msgs/msg/marker_array.hpp>
 
 #include "fast_lio_sam/core/preprocessing/lidar_preprocessor.hpp"
+#include "fast_lio_sam/core/runtime/callback_gate.hpp"
 #include "fast_lio_sam/core/runtime/estimator_worker.hpp"
 #include "fast_lio_sam/ros/parameters.hpp"
 #include "fast_lio_sam/srv/save_map.hpp"
@@ -37,13 +40,16 @@ constexpr int kPathPeriod{10};          // [-] updated scans per path message
 constexpr int kSubmapPeriod{100};       // [-] updated scans per keyframe submap
 
 // ROS side of the estimator: receives the sensor data, publishes the results, saves on request.
+// Any executor can run it; with at least 2 threads, sensor data arrives also during a save.
 class LaserMappingNode : public rclcpp::Node {
 public:
-    // shutdown: cancels saves that wait for the estimator; it must outlive the node.
-    // Throws std::invalid_argument for unusable parameters. The callbacks throw
-    // std::runtime_error if the sensors have no usable frames or no extrinsic in TF.
-    LaserMappingNode(const rclcpp::NodeOptions &options, const std::atomic<bool> &shutdown);
-    ~LaserMappingNode() override;       // finishes the scan in progress
+    // Throws std::invalid_argument for unusable parameters
+    explicit LaserMappingNode(const rclcpp::NodeOptions &options);
+    ~LaserMappingNode() override;
+
+    // The sensors have no usable frames or no extrinsic in TF. The node then ignores their data
+    // and refuses saves.
+    bool failed() const { return failed_; }
 
 private:
     using CloudPublisher = rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr;
@@ -52,14 +58,30 @@ private:
     void Advertise_();
     void Subscribe_();
     void StartWorker_();
+    template <typename MessageT>
+    typename rclcpp::Subscription<MessageT>::SharedPtr SubscribeSensor_(
+        const std::string &topic, const rclcpp::QoS &qos,
+        void (LaserMappingNode::*on_message)(const MessageT &));
+    template <typename ServiceT>
+    typename rclcpp::Service<ServiceT>::SharedPtr CreateSaveService_(
+        const std::string &name,
+        bool (LaserMappingNode::*save)(const typename ServiceT::Request &));
 
-    // Executor
+    // Before the node or its context goes away, from any thread but never from a callback of
+    // this node. Finishes the scan and the save in progress. Runs once; other callers wait.
+    void Stop_();
+
+    // Sensor group
+    void RunSensorCallback_(const std::function<void()> &callback);
+    void OnStaticTransforms_(const tf2_msgs::msg::TFMessage &msg);
     void OnLidar_(const sensor_msgs::msg::PointCloud2 &msg);
     void OnImu_(const sensor_msgs::msg::Imu &msg);
     bool HasKnownFrame_(const std::string &sensor, const std_msgs::msg::Header &header,
                         std::string &frame);
     void LookUpExtrinsic_();
     void OnGnss_(const sensor_msgs::msg::NavSatFix &msg);
+
+    // Save group
     std::string MakeSaveDir_(const std::string &destination) const;
     std::optional<core::SavedState> RequestSnapshot_();
     bool SavePoses_(const srv::SavePose::Request &request);
@@ -83,9 +105,17 @@ private:
     void LogGraphUpdate_(const core::GraphUpdate &update);
 
     const NodeParams params_;
-    const std::atomic<bool> &shutdown_;
     const core::LidarPreprocessor preprocessor_;
-    rclcpp::Clock warn_clock_{RCL_STEADY_TIME};
+    rclcpp::Clock warn_clock_{RCL_STEADY_TIME};     // only read, by any thread
+
+    // Callbacks of one group never overlap. The node must own them: rclcpp keeps weak pointers.
+    const rclcpp::CallbackGroup::SharedPtr sensor_group_;
+    const rclcpp::CallbackGroup::SharedPtr save_group_;
+    const std::shared_ptr<core::CallbackGate> gate_{std::make_shared<core::CallbackGate>()};
+    rclcpp::PreShutdownCallbackHandle shutdown_callback_;
+    std::once_flag stopped_;
+    std::atomic<bool> cancel_saves_{false};     // those that the estimator has not begun
+    std::atomic<bool> failed_{false};
 
     rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr odometry_pub_;
     PathPublisher path_pub_;
@@ -100,7 +130,7 @@ private:
     rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr loop_markers_pub_;
     std::unique_ptr<tf2_ros::TransformBroadcaster> tf_broadcaster_;
 
-    // Executor only
+    // Sensor group only
     std::shared_ptr<GnssProcess> gnss_;
     bool has_gnss_origin_{false};
     double last_gnss_time_{-1.0};           // [s]
@@ -108,7 +138,8 @@ private:
     std::string imu_frame_;
     std::chrono::steady_clock::time_point first_lidar_;     // arrival of the first message
     tf2::BufferCore transforms_;            // /tf_static only: the extrinsic is a calibration
-    std::unique_ptr<tf2_ros::TransformListener> tf_listener_;   // until the extrinsic is known
+    // until the extrinsic is known
+    rclcpp::Subscription<tf2_msgs::msg::TFMessage>::SharedPtr tf_static_sub_;
     rclcpp::TimerBase::SharedPtr extrinsic_timer_;
 
     // Estimator thread only
