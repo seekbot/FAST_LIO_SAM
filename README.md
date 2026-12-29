@@ -90,6 +90,7 @@ include/fast_lio_sam/core/        (.cpp mirrored in src/core/ where needed)
     estimator.hpp                 3.8     single-writer facade
     measurement_buffer.hpp        3.9     scans, IMU samples and GNSS positions until a scan is complete
     estimator_worker.hpp          3.9     owns the estimator and its thread; save requests; scans wait for the extrinsic (3.14)
+    callback_gate.hpp             3.11    lets callbacks in until it closes, then waits for the running ones
 include/fast_lio_sam/ros/         (mirrored in src/ros/)
   extrinsic_lookup.hpp            3.14    LiDAR pose in the IMU frame from TF, frame names
   lidar_conversion.hpp            3.2.4
@@ -205,6 +206,7 @@ versions together.
 | 23 | LiDAR–IMU extrinsic from TF (P0.5 3.14) | done: lookup, frame rules and deadline with unit tests, waiting scans in the worker, 42 parameters left (D49, D50). 138 unit tests; control run with the old numbers IDENTICAL; 17 startup and frame cases, 19 startup and 13 save cases pass |
 | 24 | plane test for map points on a line (P0.5 3.17) | done: `FitPlane` refuses five map points that could lie on a line (D51). 143 unit tests; five replays IDENTICAL to the validated scratch version. New reference runs `P_1`–`P_3` beside `T_1`–`T_3` |
 | 25 | correct saving (P0.5 3.12) | done: attitudes, front-end poses, answer of `/save_pose`, save directory, poses and map of one state (D52–D55). 146 unit tests, 29 save cases. New reference runs `W_2`–`W_4` beside `P_1`–`P_3`: only the declared differences in two pose files. Three `/save_map` calls while driving: every set consistent and complete for its own moment |
+| 26 | executor, callback groups, component (P0.5 3.11) | in progress: `CallbackGate` with 4 unit tests (150 in all); the node does not use it yet |
 
 **Differences from `ros1-ref` so far:**
 
@@ -263,7 +265,7 @@ versions together.
 | D51 | **behaviour change:** a plane is fitted only if the five map points cannot be explained as a line: the sum of their squared offsets from the main line must reach 0.02246 m² (`kMinSpreadOffLine`, 22.46 × `kPointVariance`; chi-square with 6 degrees of freedom at 99.9 %). Not a parameter | far away, one LiDAR ring has no neighbours, and a plane through points on a line can turn freely around it. Such planes held the heading back at the start of a turn in place: 28 to 41° lost. With the test, on the same two recordings: largest heading error in the turn below 1.1°. On `smoke_loop_A`, error against ground truth: rotation 0.47 instead of 0.88° RMS, position 41 instead of 47 mm RMS. **Three criteria of the comparison with `T_1` FAILED, accepted by exception:** 133.1 mm (limit 100), 2.519° (limit 1.305), 32 of 38 keyframes matched; the six loops are the same. Cost: 0.6 to 0.8 ms per scan on one core. One simulated world and LiDAR, so no general claim |
 | D52 | **bug fix:** `optimized_pose.txt` holds the attitude of the keyframes. Roll, pitch and yaw now mean the same in every stored pose, `R = Rz(yaw) Ry(pitch) Rx(roll)`, as in `transformations.pcd` | upstream wrote these Euler angles as if they were a rotation vector; both agree only if a single angle is not zero. On `smoke_loop_A`: wrong by 0.11° on average and 0.24° at most, now equal to `transformations.pcd` within the 6 decimals of the file. Positions unchanged. In `without_optimized_pose.txt`, 2 of 480 numbers change by one in the last digit |
 | D53 | **bug fix:** `without_optimized_pose.txt` is filled whatever `publish.path_en` is | upstream kept these poses only while publishing paths; the file was empty otherwise |
-| D54 | **bug fix, U1 and U9:** `/save_pose` answers `success: True` if all files were written. Both services save into `$HOME/<destination>`, or `$HOME/<savePCDDirectory>` for an empty destination, and create the directory. `maps` and `/maps` mean the same. **A `..` in the path is refused**, before anything is created or loops are inserted | upstream answered `False` always, needed an existing directory and joined `$HOME` and the text without a `/`. With automatic creation, `..` could write outside `$HOME`; `/../x` worked before if the directory existed. Symbolic links are followed as before |
+| D54 | **bug fix, U1 and U9:** `/save_pose` answers `success: True` if all files were written. Both services save into `$HOME/<destination>`, or `$HOME/<savePCDDirectory>` for an empty destination, and create the directory. `maps` and `/maps` mean the same. **A `..` in the path is refused**, before anything is created or loops are inserted | upstream answered `False` always, needed an existing directory and joined `$HOME` and the text without a `/`. With automatic creation, `..` could write outside `$HOME`; `/../x` worked before if the directory existed. Only the text of the path is checked: symbolic links are followed as before, so a link inside `$HOME` can lead outside |
 | D55 | **new:** `/save_map` also writes the three pose files, from the same copy of the state as the map. It overwrites pose files in the same directory | poses and map from two calls could describe two different states while driving |
 
 Build settings are otherwise upstream's: its `CMAKE_BUILD_TYPE "Realese"` matches no build type, so
@@ -287,7 +289,8 @@ procedure (P0.5 2.4) is `tools/replay_ros2.sh BAG RUN_DIR`: it starts playback o
 ready, bounds every step and checks the outputs against the bag; use it for every result that is
 compared or reported.
 
-**GNSS input (optional, off by default).** Compared with the code before 3.5 on one synthetic drive; accuracy with a real
+**GNSS input (optional, off by default).** The node was last run with GNSS messages in P0.5 3.10, on one
+synthetic drive, with the same result as before 3.5; since then compiled and unit-tested only. Accuracy with a real
 receiver is not measured. What to know before using it (upstream behaviour unless a D number is given):
 - **It starts late.** A factor is added only if the position variance of the last keyframe reaches `poseCovThreshold`. With the
   default of 25 m² that takes about 420 keyframes, 1 m apart on a straight line without loops (estimate from the

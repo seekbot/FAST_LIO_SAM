@@ -182,6 +182,9 @@ if(BUILD_TESTING)
   ament_add_gtest(test_measurement_buffer test/test_measurement_buffer.cpp)
   target_link_libraries(test_measurement_buffer fast_lio_sam_core ${PCL_LIBRARIES})
 
+  ament_add_gtest(test_callback_gate test/test_callback_gate.cpp)
+  target_link_libraries(test_callback_gate fast_lio_sam_core)
+
   ament_add_gtest(test_estimator_worker test/test_estimator_worker.cpp)
   target_link_libraries(test_estimator_worker fast_lio_sam_core ${PCL_LIBRARIES})
 
