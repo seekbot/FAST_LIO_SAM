@@ -205,6 +205,18 @@ TEST_F(MapSaver, NoKeyframeYet) {
     EXPECT_TRUE(Load<ScanPoint>("GlobalMap.pcd").empty());
 }
 
+TEST(SaveDirectory, IsBelowHome) {
+    EXPECT_EQ(SaveDirectory("/home/me", "maps"), "/home/me/maps");
+    EXPECT_EQ(SaveDirectory("/home/me", "/maps"), "/home/me/maps");
+    EXPECT_EQ(SaveDirectory("/home/me/", "//maps/./a/"), "/home/me/maps/a/");
+    EXPECT_EQ(SaveDirectory("/home/me", "a..b/..c"), "/home/me/a..b/..c");   // plain names
+    EXPECT_EQ(SaveDirectory("/home/me", ""), "/home/me/");
+    EXPECT_THROW(SaveDirectory("", "maps"), std::invalid_argument);
+    for (const char *bad : {"..", "/..", "../maps", "/../maps", "maps/..", "maps/../../x"}) {
+        EXPECT_THROW(SaveDirectory("/home/me", bad), std::invalid_argument) << bad;
+    }
+}
+
 TEST(SelectVoxelSize, RequestedOrConfigured) {
     MapSaveParams params;
     params.voxel_size = 0.4f;

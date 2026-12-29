@@ -1,6 +1,7 @@
 #include "fast_lio_sam/core/io/map_saver.hpp"
 
 #include <cmath>
+#include <filesystem>
 #include <fstream>
 #include <stdexcept>
 
@@ -49,6 +50,19 @@ void WritePcd(const std::string &path, const pcl::PointCloud<PointT> &cloud) {
 }
 
 }  // namespace
+
+std::string SaveDirectory(const std::string &home, const std::string &destination) {
+    if (home.empty()) {
+        throw std::invalid_argument("HOME is not set");
+    }
+    for (const std::filesystem::path &part : std::filesystem::path(destination)) {
+        if (part == "..") {
+            throw std::invalid_argument("'..' is not allowed in the save directory " +
+                                        destination);
+        }
+    }
+    return std::filesystem::path(home + "/" + destination).lexically_normal().string();
+}
 
 float SelectVoxelSize(const MapSaveParams &params) {
     const float size = params.res != 0.0f ? params.res : params.voxel_size;

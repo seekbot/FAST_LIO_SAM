@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <cstdlib>
+#include <filesystem>
 #include <iomanip>
 #include <iostream>
 #include <stdexcept>
@@ -93,8 +94,8 @@ void LaserMappingNode::Subscribe_() {
         });
     save_pose_srv_ = create_service<srv::SavePose>(
         "save_pose", [this](const std::shared_ptr<srv::SavePose::Request> request,
-                            std::shared_ptr<srv::SavePose::Response>) {
-            SavePoses_(*request);       // success stays false, as upstream (U1)
+                            std::shared_ptr<srv::SavePose::Response> response) {
+            response->success = SavePoses_(*request);
         });
 }
 
@@ -215,13 +216,13 @@ void LaserMappingNode::OnGnss_(const sensor_msgs::msg::NavSatFix &msg) {
 }
 #endif
 
-// $HOME + destination, or $HOME + the configured directory
-std::string LaserMappingNode::SaveDir_(const std::string &destination) const {
+// $HOME/destination, or $HOME/savePCDDirectory for an empty one; created if it is missing
+std::string LaserMappingNode::MakeSaveDir_(const std::string &destination) const {
     const char *home = std::getenv("HOME");
-    if (home == nullptr) {
-        throw std::invalid_argument("HOME is not set");
-    }
-    return home + (destination.empty() ? params_.save_dir : destination);
+    const std::string dir = core::SaveDirectory(
+        home == nullptr ? "" : home, destination.empty() ? params_.save_dir : destination);
+    std::filesystem::create_directories(dir);
+    return dir;
 }
 
 // Copied by the estimator thread between two scans; nothing if it did not begin
@@ -235,7 +236,7 @@ std::optional<core::SavedState> LaserMappingNode::RequestSnapshot_() {
 
 bool LaserMappingNode::SavePoses_(const srv::SavePose::Request &request) {
     try {
-        const std::string dir = SaveDir_(request.destination);      // refused before the flush
+        const std::string dir = MakeSaveDir_(request.destination);      // refused before the flush
         const std::optional<core::SavedState> saved = RequestSnapshot_();
         if (!saved) {
             throw std::runtime_error("shutdown, or the estimator was busy for too long");
@@ -250,20 +251,21 @@ bool LaserMappingNode::SavePoses_(const srv::SavePose::Request &request) {
     return true;
 }
 
-// Also publishes the filtered map
+// Poses and map of one state; also publishes the filtered map
 bool LaserMappingNode::SaveMap_(const srv::SaveMap::Request &request) {
     core::MapSaveParams params;
     params.res = request.resolution;
     params.voxel_size = params_.estimator.loop.voxel_size;
     params.num_threads = params_.estimator.num_threads;
     try {
-        const std::string dir = SaveDir_(request.destination);      // refused before the flush
-        core::SelectVoxelSize(params);
+        core::SelectVoxelSize(params);      // refused before anything is created or flushed
+        const std::string dir = MakeSaveDir_(request.destination);
         const std::optional<core::SavedState> saved = RequestSnapshot_();
         if (!saved) {
             throw std::runtime_error("shutdown, or the estimator was busy for too long");
         }
         std::cout << "Saving map to pcd files ... " << dir << std::endl;
+        core::SavePoses(dir, saved->snapshot);
         const core::ScanCloud::ConstPtr filtered = core::SaveMap(dir, saved->snapshot, params);
         if (saved_map_pub_->get_subscription_count() != 0) {
             saved_map_pub_->publish(ToCloudMsg(*filtered, saved->scan_time, kMapFrame));
@@ -455,7 +457,7 @@ void LaserMappingNode::LogGraphUpdate_(const core::GraphUpdate &update) {
         std::cout << "featsFromMapNum = " << update.rebuild->map_pts << std::endl;
     }
     if (update.corrected) {
-        RCLCPP_INFO(get_logger(), "ISMA2 Update");
+        RCLCPP_INFO(get_logger(), "ISAM2 Update");
     }
 }
 

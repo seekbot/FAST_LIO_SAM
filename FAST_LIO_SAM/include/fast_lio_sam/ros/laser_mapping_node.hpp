@@ -60,7 +60,7 @@ private:
                         std::string &frame);
     void LookUpExtrinsic_();
     void OnGnss_(const sensor_msgs::msg::NavSatFix &msg);
-    std::string SaveDir_(const std::string &destination) const;
+    std::string MakeSaveDir_(const std::string &destination) const;
     std::optional<core::SavedState> RequestSnapshot_();
     bool SavePoses_(const srv::SavePose::Request &request);
     bool SaveMap_(const srv::SaveMap::Request &request);

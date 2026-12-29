@@ -142,7 +142,7 @@ wait_loops_quiet() {  # no new accepted loop or graph update for more than LOOP_
     while [ $((SECONDS - since)) -le $LOOP_QUIET_S ]; do
         alive "$NODE" || { fail "run: node exited during loop work"; return; }
         [ $SECONDS -lt $deadline ] || { fail "run: loop work not quiet in time"; return; }
-        count=$(grep -cE 'loopNoiseQueue|ISMA2 Update' launch.log)
+        count=$(grep -cE 'loopNoiseQueue|IS(MA|AM)2 Update' launch.log)
         [ "$count" != "$last" ] && last=$count since=$SECONDS
         sleep 1
     done

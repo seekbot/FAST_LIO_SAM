@@ -119,6 +119,8 @@ def loop_log(text, save_ns):
         if detection:
             detected_in_save = in_save
         entry = LOG_PREFIX.sub('', line)
+        if entry == 'ISMA2 Update':   # spelling until 3.12; this message only
+            entry = 'ISAM2 Update'
         log['written'].append(entry)
         log['save' if in_save else 'detections' if detection else 'updates'].append(entry)
     return log

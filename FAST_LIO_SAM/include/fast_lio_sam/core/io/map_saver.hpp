@@ -23,11 +23,15 @@ struct MapSaveParams {
     int num_threads{2};
 };
 
+// home/destination, also if destination starts with a slash.
+// Throws std::invalid_argument if home is empty or a part of destination is ".."
+std::string SaveDirectory(const std::string &home, const std::string &destination);
+
 // Voxel size [m] that a save will use.
 // Throws std::invalid_argument if it is not finite or below kMinMapVoxelSize
 float SelectVoxelSize(const MapSaveParams &params);
 
-// SavePoses and SaveMap write into an existing directory (without a final slash) & share no state.
+// SavePoses and SaveMap write into an existing directory & share no state.
 // They throw std::runtime_error if a file can't be written completely; files written before stay.
 
 // optimized_pose.txt, without_optimized_pose.txt & gnss_pose.txt, one 3x4 matrix per line
