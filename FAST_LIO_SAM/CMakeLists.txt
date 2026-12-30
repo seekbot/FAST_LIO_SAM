@@ -156,59 +156,41 @@ install(DIRECTORY launch config DESTINATION share/${PROJECT_NAME})
 
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
-  ament_add_gtest(test_lidar_preprocessor test/test_lidar_preprocessor.cpp)
-  target_link_libraries(test_lidar_preprocessor fast_lio_sam_core ${PCL_LIBRARIES})
 
-  ament_add_gtest(test_imu_processor test/test_imu_processor.cpp)
-  target_link_libraries(test_imu_processor fast_lio_sam_core ${PCL_LIBRARIES})
+  # test_<name> is built from test/test_<name>.cpp and linked to LIBRARIES
+  function(add_unit_tests)
+    cmake_parse_arguments(ARG "" "" "LIBRARIES;TESTS" ${ARGN})
+    foreach(name IN LISTS ARG_TESTS)
+      ament_add_gtest(test_${name} test/test_${name}.cpp)
+      target_link_libraries(test_${name} ${ARG_LIBRARIES})
+    endforeach()
+  endfunction()
 
-  ament_add_gtest(test_lio_frontend test/test_lio_frontend.cpp)
-  target_link_libraries(test_lio_frontend fast_lio_sam_core ${PCL_LIBRARIES})
-
-  ament_add_gtest(test_point_to_plane test/test_point_to_plane.cpp)
-  target_link_libraries(test_point_to_plane fast_lio_sam_core ${PCL_LIBRARIES})
-
-  ament_add_gtest(test_local_map test/test_local_map.cpp)
-  target_link_libraries(test_local_map fast_lio_sam_core ${PCL_LIBRARIES})
-
-  ament_add_gtest(test_keyframe_store test/test_keyframe_store.cpp)
-  target_link_libraries(test_keyframe_store fast_lio_sam_core ${PCL_LIBRARIES})
-
-  ament_add_gtest(test_pose_graph test/test_pose_graph.cpp)
-  target_link_libraries(test_pose_graph fast_lio_sam_core)
-
-  ament_add_gtest(test_loop_closer test/test_loop_closer.cpp)
-  target_link_libraries(test_loop_closer fast_lio_sam_core ${PCL_LIBRARIES})
-
-  ament_add_gtest(test_map_saver test/test_map_saver.cpp)
-  target_link_libraries(test_map_saver fast_lio_sam_core ${PCL_LIBRARIES})
-
-  ament_add_gtest(test_estimator test/test_estimator.cpp)
-  target_link_libraries(test_estimator fast_lio_sam_core ${PCL_LIBRARIES})
-
-  ament_add_gtest(test_measurement_buffer test/test_measurement_buffer.cpp)
-  target_link_libraries(test_measurement_buffer fast_lio_sam_core ${PCL_LIBRARIES})
-
-  ament_add_gtest(test_callback_gate test/test_callback_gate.cpp)
-  target_link_libraries(test_callback_gate fast_lio_sam_core)
-
-  ament_add_gtest(test_estimator_worker test/test_estimator_worker.cpp)
-  target_link_libraries(test_estimator_worker fast_lio_sam_core ${PCL_LIBRARIES})
-
-  ament_add_gtest(test_extrinsic_lookup test/test_extrinsic_lookup.cpp)
-  target_link_libraries(test_extrinsic_lookup fast_lio_sam_ros ${PCL_LIBRARIES})
-
-  ament_add_gtest(test_lidar_conversion test/test_lidar_conversion.cpp)
-  target_link_libraries(test_lidar_conversion fast_lio_sam_ros ${PCL_LIBRARIES})
-
-  ament_add_gtest(test_message_conversion test/test_message_conversion.cpp)
-  target_link_libraries(test_message_conversion fast_lio_sam_ros ${PCL_LIBRARIES})
-
-  ament_add_gtest(test_parameters test/test_parameters.cpp)
-  target_link_libraries(test_parameters fast_lio_sam_ros ${PCL_LIBRARIES})
-
-  ament_add_gtest(test_visualization test/test_visualization.cpp)
-  target_link_libraries(test_visualization fast_lio_sam_ros ${PCL_LIBRARIES})
+  # these two do not need PCL
+  add_unit_tests(LIBRARIES fast_lio_sam_core TESTS
+    callback_gate
+    pose_graph
+  )
+  add_unit_tests(LIBRARIES fast_lio_sam_core ${PCL_LIBRARIES} TESTS
+    estimator
+    estimator_worker
+    imu_processor
+    keyframe_store
+    lidar_preprocessor
+    lio_frontend
+    local_map
+    loop_closer
+    map_saver
+    measurement_buffer
+    point_to_plane
+  )
+  add_unit_tests(LIBRARIES fast_lio_sam_ros ${PCL_LIBRARIES} TESTS
+    extrinsic_lookup
+    lidar_conversion
+    message_conversion
+    parameters
+    visualization
+  )
 endif()
 
 ament_package()
