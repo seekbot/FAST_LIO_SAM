@@ -72,6 +72,8 @@ int main(int argc, char **argv) {
     spinner.join();
 
     const int exit_code = node->failed() ? 1 : 0;
+    // Finish context shutdown while keeping the signal handlers installed.
+    rclcpp::contexts::get_global_default_context()->shutdown("closing");
     executor.remove_node(node);
     node.reset();
     rclcpp::shutdown();

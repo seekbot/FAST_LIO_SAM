@@ -220,7 +220,7 @@ versions together.
 | 23 | LiDAR–IMU extrinsic from TF (P0.5 3.14) | done: lookup, frame rules and deadline with unit tests, waiting scans in the worker, 42 parameters left (D49, D50). 138 unit tests; control run with the old numbers IDENTICAL; 17 startup and frame cases, 19 startup and 13 save cases pass |
 | 24 | plane test for map points on a line (P0.5 3.17) | done: `FitPlane` refuses five map points that could lie on a line (D51). 143 unit tests; five replays IDENTICAL to the validated scratch version. New reference runs `P_1`–`P_3` beside `T_1`–`T_3` |
 | 25 | correct saving (P0.5 3.12) | done: attitudes, front-end poses, answer of `/save_pose`, save directory, poses and map of one state (D52–D55). 146 unit tests, 29 save cases. New reference runs `W_2`–`W_4` beside `P_1`–`P_3`: only the declared differences in two pose files. Three `/save_map` calls while driving: every set consistent and complete for its own moment |
-| 26 | executor, callback groups, component (P0.5 3.11) | done: `CallbackGate`; two callback groups and two executor threads, orderly closing, answers sent by the node itself (D56–D60); component (D61). 150 unit tests. 17 replays, program and both containers, IDENTICAL to `W_2`. 41 closing cases, 26 with a failing or late answer, 600 nodes closed under load. Response compared with before: median 7.3 instead of 7.5 ms, p95 9.2 instead of 9.6 ms; CPU time 9 % and peak memory 17 % lower. ThreadSanitizer: see "Known issues" |
+| 26 | executor, callback groups, component (P0.5 3.11) | done: `CallbackGate`; two callback groups and two executor threads, orderly closing, answers sent by the node itself (D56–D60); component (D61); `main` waits for the signal thread (D62). 150 unit tests. 17 replays, program and both containers, IDENTICAL to `W_2`. 41 closing cases, 26 with a failing or late answer, 600 nodes closed under load. Response compared with before: median 7.3 instead of 7.5 ms, p95 9.2 instead of 9.6 ms; CPU time 9 % and peak memory 17 % lower. ThreadSanitizer: see "Known issues" |
 
 **Differences from `ros1-ref` so far:**
 
@@ -287,6 +287,7 @@ versions together.
 | D59 | `/tf_static` is read by an own subscription of the sensor group, with the same QoS as `tf2_ros::TransformListener`; it ends when the extrinsic is known | the callback of the listener belongs to the listener, not to the node: it could still be started after the listener was destroyed. Not observed |
 | D60 | **bug fix:** the node sends the answer of a save itself, and only once. If sending fails, there is one error with the service, the outcome of the save and the reason; files and mapping are not affected | `rclcpp` throws if sending fails for any reason but a timeout, and ended the node. A second attempt cannot help: `rmw_zenoh_cpp` 0.6.10 has then forgotten the request, sends nothing and reports success |
 | D61 | **new:** the node is a component, `fast_lio_sam::ros::LaserMappingNode`, in the shared library `libfast_lio_sam_ros.so`. `fastlio_sam_mapping` uses the same library and keeps its own `main` | it can run in a container with other nodes. The estimator code is now in the library: a checksum of the program alone no longer tells which estimator ran |
+| D62 | **bug fix:** after a signal, `fastlio_sam_mapping` waits for the signal thread of `rclcpp` (`shutdown` of the context) before it destroys the node; `rclcpp::shutdown()`, which also removes the signal handlers, comes last | `rclcpp::ok()` turns false before that thread is finished, and it still changed a table of the node. With the thread held for 100 ms, `main` used the table at the same time in 10 of 10 closings, now in 0 of 10. No crash was observed |
 
 Build settings are otherwise upstream's: its `CMAKE_BUILD_TYPE "Realese"` matches no build type, so
 the code is compiled with `-O3` and without `NDEBUG` whatever colcon passes, as in ROS 1.
@@ -412,7 +413,16 @@ intensities are not checked; validating them against real drivers is a future co
   reports, 11 in an earlier run.** They show two patterns: two callbacks of one group on two threads, and the last release of the gate
   against its last use. Two minimal nodes without our code show the same patterns, and an instrumented copy that makes the order inside
   `rclcpp` visible gives 0. This is a well-founded explanation, not a proof for each report; the copy adds order and could
-  hide a real race. All other reports have our code on one side at most and were not examined one by one.
+  hide a real race. Two more reports of the stress test have a lost stack, so 6 counts the recognised ones.
+  The reports with our code on one side at most were compared with the earlier runs by pattern, not one by one. New among them:
+  known pairs in a new place, memory of the libraries, one read of the ikd-Tree root without protection (`LocalMap::empty()`,
+  the same in upstream), and one real race when the program closes, corrected by D62. `rclcpp`, Zenoh, GTSAM and TBB are not instrumented.
+- **A second Ctrl-C in the last milliseconds of the program** can end it with status -2 (`ros2 launch`: "process has died"): 4 of 120
+  closings of an idle node with a second SIGINT 0 to 38 ms after the first. Saves are complete and answered by then. `ros2 launch`
+  without a terminal sends such a second signal itself when its whole process group is signalled: 0 of 60 closings affected.
+- **The stock containers** (`component_container`, `component_container_mt`) destroy their nodes in their own `main` without waiting for
+  the signal thread. With that thread held for 100 ms the race of D62 appears in 5 of 5 closings each. It cannot be corrected here;
+  no crash was observed.
 - `without_optimized_pose.txt` is not a FAST-LIO2-only trajectory, despite its name: it holds every 10th filter
   pose after the graph correction, and the filter continues from each corrected pose. An independent baseline
   needs a separate run without graph feedback.
