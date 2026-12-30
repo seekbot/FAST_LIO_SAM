@@ -95,7 +95,7 @@ include/fast_lio_sam/ros/         (mirrored in src/ros/)
   extrinsic_lookup.hpp            3.14    LiDAR pose in the IMU frame from TF, frame names
   lidar_conversion.hpp            3.2.4
   message_conversion.hpp          3.3     IMU messages, time stamps
-  laser_mapping_node.hpp          3.10    TF, callbacks, publishers; component in 3.11
+  laser_mapping_node.hpp          3.10    TF, callbacks, publishers; component since 3.11
   parameters.hpp                  3.10    ROS declaration of the core parameter structs
   visualization.hpp               3.10    paths, loop markers and clouds as messages
 test/                             one test_<name>.cpp per tested file
@@ -166,6 +166,7 @@ flowchart LR
 
 - **During a save** sensor messages are received and mapping goes on (D56). This needs an executor with at least two
   threads, like the one of `fastlio_sam_mapping`; with one thread, new messages wait until the files are written.
+  Measured with a save held for 5 s: messages arrive at most 15 ms late (one thread: 4.9 s), 50 of 50 scans are processed meanwhile.
 - **Several save requests** are handled one after the other, writing included, each with its own snapshot. The 20 s
   limit (D38) starts when a request is taken up. At most 10 wait per service, then the middleware drops the oldest.
 - **When the node closes** (Ctrl-C, `SIGTERM`, or destroyed; D57):
@@ -175,8 +176,11 @@ flowchart LR
   A["waiting saves<br/>are refused"] --> B["gate closes: no new callback,<br/>running ones finish, a save with<br/>its files and its answer"] --> C["estimator thread:<br/>scan in progress finished,<br/>buffered data dropped"] --> D["middleware closes,<br/>node destroyed"]
 ```
 
-  A request that arrives after closing began gets no answer. No callback may call `rclcpp::shutdown()` or destroy its
-  own node: closing waits for the callback.
+  A save that has begun gets its answer, and one that waits for the estimator is answered with `success: False`.
+  **Exception: a request that still waits behind another save when the node closes is not begun: no files and no
+  answer.** The same holds for a request that arrives later. Clients therefore need their own time limit.
+
+  No callback may call `rclcpp::shutdown()` or destroy its own node: closing waits for the callback.
 
 ## ROS 2 port (branch `ros2`, in progress)
 
@@ -216,7 +220,7 @@ versions together.
 | 23 | LiDAR–IMU extrinsic from TF (P0.5 3.14) | done: lookup, frame rules and deadline with unit tests, waiting scans in the worker, 42 parameters left (D49, D50). 138 unit tests; control run with the old numbers IDENTICAL; 17 startup and frame cases, 19 startup and 13 save cases pass |
 | 24 | plane test for map points on a line (P0.5 3.17) | done: `FitPlane` refuses five map points that could lie on a line (D51). 143 unit tests; five replays IDENTICAL to the validated scratch version. New reference runs `P_1`–`P_3` beside `T_1`–`T_3` |
 | 25 | correct saving (P0.5 3.12) | done: attitudes, front-end poses, answer of `/save_pose`, save directory, poses and map of one state (D52–D55). 146 unit tests, 29 save cases. New reference runs `W_2`–`W_4` beside `P_1`–`P_3`: only the declared differences in two pose files. Three `/save_map` calls while driving: every set consistent and complete for its own moment |
-| 26 | executor, callback groups, component (P0.5 3.11) | in progress. Done: `CallbackGate` (150 unit tests in all); two callback groups and two executor threads, orderly closing, answers sent by the node itself (D56–D60). One replay IDENTICAL to `W_2`; 13 closing cases, 8 cases with a failing or late answer. To do: component; measurements of latency, load and concurrent saves; ThreadSanitizer |
+| 26 | executor, callback groups, component (P0.5 3.11) | done: `CallbackGate`; two callback groups and two executor threads, orderly closing, answers sent by the node itself (D56–D60); component (D61). 150 unit tests. 17 replays, program and both containers, IDENTICAL to `W_2`. 41 closing cases, 26 with a failing or late answer, 600 nodes closed under load. Response compared with before: median 7.3 instead of 7.5 ms, p95 9.2 instead of 9.6 ms; CPU time 9 % and peak memory 17 % lower. ThreadSanitizer: see "Known issues" |
 
 **Differences from `ros1-ref` so far:**
 
@@ -282,6 +286,7 @@ versions together.
 | D58 | **behaviour change:** a failed start (no extrinsic in time, unusable frame names: D49, D50) no longer throws out of a callback. One `FATAL`; the node ignores sensor data and refuses saves. `fastlio_sam_mapping` still ends with exit 1 | an exception would end every node of a shared process |
 | D59 | `/tf_static` is read by an own subscription of the sensor group, with the same QoS as `tf2_ros::TransformListener`; it ends when the extrinsic is known | the callback of the listener belongs to the listener, not to the node: it could still be started after the listener was destroyed. Not observed |
 | D60 | **bug fix:** the node sends the answer of a save itself, and only once. If sending fails, there is one error with the service, the outcome of the save and the reason; files and mapping are not affected | `rclcpp` throws if sending fails for any reason but a timeout, and ended the node. A second attempt cannot help: `rmw_zenoh_cpp` 0.6.10 has then forgotten the request, sends nothing and reports success |
+| D61 | **new:** the node is a component, `fast_lio_sam::ros::LaserMappingNode`, in the shared library `libfast_lio_sam_ros.so`. `fastlio_sam_mapping` uses the same library and keeps its own `main` | it can run in a container with other nodes. The estimator code is now in the library: a checksum of the program alone no longer tells which estimator ran |
 
 Build settings are otherwise upstream's: its `CMAKE_BUILD_TYPE "Realese"` matches no build type, so
 the code is compiled with `-O3` and without `NDEBUG` whatever colcon passes, as in ROS 1.
@@ -303,6 +308,35 @@ subscribed before playback, nor that the run started on the right scan. The vali
 procedure (P0.5 2.4) is `tools/replay_ros2.sh BAG RUN_DIR`: it starts playback only once the graph is
 ready, bounds every step and checks the outputs against the bag; use it for every result that is
 compared or reported.
+
+**As a component** (from 3.11). Same node, same library, same results; tested launch file:
+
+```xml
+<launch>
+  <node_container pkg="rclcpp_components" exec="component_container_mt" name="box" namespace="">
+    <param name="thread_num" value="2"/>
+    <composable_node pkg="fast_lio_sam" plugin="fast_lio_sam::ros::LaserMappingNode" name="laserMapping">
+      <param name="use_sim_time" value="true"/>
+      <param from="$(find-pkg-share fast_lio_sam)/config/husky_sim.yaml"/>
+      <param name="point_filter_num" value="4"/>
+      <param name="max_iteration" value="3"/>
+      <param name="filter_size_surf" value="0.5"/>
+      <param name="filter_size_map" value="0.5"/>
+      <param name="cube_side_length" value="1000.0"/>
+    </composable_node>
+  </node_container>
+</launch>
+```
+
+| | `fastlio_sam_mapping` | `component_container` | `component_container_mt` |
+|---|---|---|---|
+| executor threads | 2 | 1 | `thread_num`: at least 2 (default: one per core) |
+| sensor data during a save | received | waits until the files are written | received |
+| unloading during a save | - | is handled after the save | waits until the save is written and answered |
+| failed start (D58) | exit 1 | container goes on; the node does nothing until it is unloaded | the same |
+| unusable parameters | exit 1 | the node is not loaded | the same |
+
+Load it once per process: `Log/mat_pre.txt` is one fixed file. There is no launch file for it in the package.
 
 **GNSS input (optional, off by default).** The node was last run with GNSS messages in P0.5 3.10, on one
 synthetic drive, with the same result as before 3.5; since then compiled and unit-tested only. Accuracy with a real
@@ -373,6 +407,12 @@ intensities are not checked; validating them against real drivers is a future co
   loop worker. As in 3.8, it reports many between the estimator thread and TBB workers inside GTSAM's iSAM2 update. Both patterns were reproduced without the
   ROS node and the loop worker. Incomplete visibility of TBB's synchronisation (the library is not instrumented)
   is a plausible explanation; the individual reports remain unresolved.
+- ThreadSanitizer (P0.5 3.11): in one replay with saves before, during and after the loops, and in one container run with unloading
+  during a save, 0 reports with our code on both sides. **In a stress test that closes 600 nodes, the production code gives 6 such
+  reports, 11 in an earlier run.** They show two patterns: two callbacks of one group on two threads, and the last release of the gate
+  against its last use. Two minimal nodes without our code show the same patterns, and an instrumented copy that makes the order inside
+  `rclcpp` visible gives 0. This is a well-founded explanation, not a proof for each report; the copy adds order and could
+  hide a real race. All other reports have our code on one side at most and were not examined one by one.
 - `without_optimized_pose.txt` is not a FAST-LIO2-only trajectory, despite its name: it holds every 10th filter
   pose after the graph correction, and the filter continues from each corrected pose. An independent baseline
   needs a separate run without graph feedback.
@@ -386,6 +426,9 @@ intensities are not checked; validating them against real drivers is a future co
 - The flush for a save runs on the estimator thread between two scans, whichever thread the services use (from 3.9).
 - **An answer that could not be sent is lost** (D60). The client gets no message about it, so it needs its own time limit;
   the log of the node says whether the save succeeded.
+- **Only one process may save into a directory at a time.** Within a node, saves never overlap. PCL writes `.pcd` files through a
+  memory map: if another process starts to write the same file, the first one can end with `SIGBUS`. Seen once, with a deliberate
+  error that let two saves of one node overlap.
 - **A failing `publish()` is not handled** (found in the source of `rclcpp`, not tested): it throws. In the estimator thread this
   would end the node, in `/save_map` it would turn a finished save into `success: False`. The same before 3.11.
 - **Planes through the world origin** cannot be represented by the plane fit (upstream's `n·x + d = 0` divided by `d`). They

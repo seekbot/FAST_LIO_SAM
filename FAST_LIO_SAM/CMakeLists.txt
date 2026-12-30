@@ -41,6 +41,7 @@ set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS}   ${OpenMP_C_FLAGS}")
 
 find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
+find_package(rclcpp_components REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(pcl_conversions REQUIRED)
 find_package(std_msgs REQUIRED)
@@ -111,7 +112,7 @@ target_link_libraries(fast_lio_sam_core ikd_Tree gtsam)
 
 # ROS node, parameters and message conversion
 rosidl_get_typesupport_target(cpp_typesupport_target ${PROJECT_NAME} rosidl_typesupport_cpp)
-add_library(fast_lio_sam_ros STATIC
+add_library(fast_lio_sam_ros SHARED
   src/ros/lidar_conversion.cpp
   src/ros/extrinsic_lookup.cpp
   src/ros/message_conversion.cpp
@@ -120,12 +121,13 @@ add_library(fast_lio_sam_ros STATIC
   src/ros/laser_mapping_node.cpp
 )
 target_compile_options(fast_lio_sam_ros PRIVATE -Wall -Wextra -Wpedantic)
-set_target_properties(fast_lio_sam_ros PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_link_libraries(fast_lio_sam_ros
   fast_lio_sam_core
+  ${PCL_LIBRARIES}
   ${sensor_msgs_TARGETS}
   pcl_conversions::pcl_conversions
   rclcpp::rclcpp
+  rclcpp_components::component
   ${geometry_msgs_TARGETS}
   ${nav_msgs_TARGETS}
   ${tf2_msgs_TARGETS}
@@ -141,12 +143,15 @@ if(FAST_LIO_SAM_GNSS)
   target_link_libraries(fast_lio_sam_ros ${GeographicLib_LIBRARIES})
 endif()
 
+# the node for component containers
+rclcpp_components_register_nodes(fast_lio_sam_ros "fast_lio_sam::ros::LaserMappingNode")
+
 add_executable(fastlio_sam_mapping src/laserMapping.cpp)
 target_compile_options(fastlio_sam_mapping PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(fastlio_sam_mapping fast_lio_sam_ros ${PCL_LIBRARIES})
 
 install(TARGETS fastlio_sam_mapping DESTINATION lib/${PROJECT_NAME})
-install(TARGETS ikd_Tree LIBRARY DESTINATION lib)
+install(TARGETS ikd_Tree fast_lio_sam_ros LIBRARY DESTINATION lib)
 install(DIRECTORY launch config DESTINATION share/${PROJECT_NAME})
 
 if(BUILD_TESTING)

@@ -9,6 +9,7 @@
 #include <utility>
 
 #include <pcl/common/transforms.h>
+#include <rclcpp_components/register_node_macro.hpp>
 #include <std_msgs/msg/header.hpp>
 #include <tf2/LinearMath/Quaternion.h>
 #include <tf2/LinearMath/Transform.h>
@@ -534,3 +535,5 @@ void LaserMappingNode::LogGraphUpdate_(const core::GraphUpdate &update) {
 
 }  // namespace ros
 }  // namespace fast_lio_sam
+
+RCLCPP_COMPONENTS_REGISTER_NODE(fast_lio_sam::ros::LaserMappingNode)
