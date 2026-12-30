@@ -69,7 +69,8 @@ BIN=$(ros2 pkg prefix fast_lio_sam 2>/dev/null)/lib/fast_lio_sam/fastlio_sam_map
 [ -x "$BIN" ] || die "fast_lio_sam is not built or the workspace is not sourced"
 
 # Records of the run's conditions.
-sha256sum "$BIN" > "$RUN/binary_sha256.txt"
+sha256sum "$BIN" "${BIN%/*/*}"/lib{fast_lio_sam_ros,ikd_Tree}.so > "$RUN/binary_sha256.txt" \
+    || die "cannot record the checksums of the node and its libraries"
 grep Cpus_allowed_list /proc/self/status > "$RUN/cpus_allowed.txt"
 env | grep -E '^(RMW_|ROS_|OMP_|GOMP_|LD_PRELOAD)' | sort > "$RUN/env.txt"
 echo "bag $BAG expected_outputs $N playback_s $PLAY_S" > "$RUN/inputs.txt"
