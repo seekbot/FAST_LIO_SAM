@@ -4,15 +4,17 @@
 
 ## This fork
 
-A ROS 1 reference of upstream `757d122` and its ROS 2 Kilted port (in progress on `ros2`). The
-estimator code is upstream's; the fork only adds what is needed to build and replay it reproducibly,
-and the port changes only the ROS layer.
+A ROS 1 reference of upstream `757d122` and its ROS 2 Kilted version. On `ros1-ref` the estimator code is
+upstream's. On `ros2` it has been moved into a ROS-free library with unit tests and a thin node; the method is
+upstream's, every intended difference has a D number below. To build and check exactly the accepted state, see
+"Rebuild and check the reference".
 
 | Ref | What |
 |---|---|
 | tag `ros1-upstream-reference` | upstream code plus the additions below, before any cleanup |
 | branch `ros1-ref` | the same code after cleanup and translation; the binary is unchanged (identical SHA-256) |
-| branch `ros2` | the ROS 2 Kilted port of `ros1-ref` (in progress, see "ROS 2 port") |
+| tag `ros2-reference` | the accepted ROS 2 version; use this one to reproduce results |
+| branch `ros2` | development of the ROS 2 version (see "ROS 2 version") |
 
 **Added:**
 
@@ -56,10 +58,9 @@ the first scan; with the default 0.2 s, the first scan can be lost and the run s
 | U7 | messages published before the subscriber connects are lost (startup scan loss) |
 | U9 | the save services never create their directory (`$HOME` + `savePCDDirectory` or + `destination`): if it is missing, `/save_pose` prints `open csv file error`, writes nothing and still answers; `/save_map` throws an uncaught `pcl::IOException` (`[pcl::PCDWriter::writeBinary] Error during open!`), the ROS 2 node aborts (exit −6) and the call is never answered. Replays avoid it (the runner creates the directory, checks it is writable and bounds every service call); the code fix belongs to the later saving refactoring. On `ros2` the node reports errors and goes on (D34) and creates the directory (D54) |
 
-## Architecture (phase 3 target)
+## Architecture
 
-Approved 2026-12-22. The code is moved out of `laserMapping.cpp` step by step; a file exists only once
-its step (number in the tree) is done. Two namespaces: `fast_lio_sam::core` (ROS-free, one library
+The number in the tree is the step that added the file. Two namespaces: `fast_lio_sam::core` (ROS-free, one library
 `fast_lio_sam_core`) and `fast_lio_sam::ros` (`fast_lio_sam_ros` library from 3.2.4).
 
 ```text
@@ -182,11 +183,10 @@ flowchart LR
 
   No callback may call `rclcpp::shutdown()` or destroy its own node: closing waits for the callback.
 
-## ROS 2 port (branch `ros2`, in progress)
+## ROS 2 version
 
-Behaviour-preserving migration of the ROS layer to ROS 2 Kilted: estimation mathematics and code
-structure stay as upstream wrote them; every intentional difference is listed below. A later
-restructuring into a multi-threaded rclcpp component is a separate phase.
+First the ROS layer was moved to ROS 2 Kilted without a change of behaviour (steps 1 to 10), then the code was
+restructured into the library and the component (11 to 26). Every intended difference to `ros1-ref` is listed below.
 
 **Environment:** the ROS 2 Kilted image of the parent workspace, unchanged: GTSAM 4.3.0 (Debian
 package `ros-kilted-gtsam` 4.3.1-4, TBB on), Eigen 3.4.0, PCL 1.14.0, Boost 1.83, gcc 13.3.0,
@@ -222,6 +222,7 @@ versions together.
 | 25 | correct saving (P0.5 3.12) | done: attitudes, front-end poses, answer of `/save_pose`, save directory, poses and map of one state (D52–D55). 146 unit tests, 29 save cases. New reference runs `W_2`–`W_4` beside `P_1`–`P_3`: only the declared differences in two pose files. Three `/save_map` calls while driving: every set consistent and complete for its own moment |
 | 26 | executor, callback groups, component (P0.5 3.11) | done: `CallbackGate`; two callback groups and two executor threads, orderly closing, answers sent by the node itself (D56–D60); component (D61); `main` waits for the signal thread (D62). 150 unit tests. 17 replays, program and both containers, IDENTICAL to `W_2`. 41 closing cases, 26 with a failing or late answer, 600 nodes closed under load. Response compared with before: median 7.3 instead of 7.5 ms, p95 9.2 instead of 9.6 ms; CPU time 9 % and peak memory 17 % lower. ThreadSanitizer: see "Known issues" |
 | 27 | live acceptance in Gazebo (P0.5 3.15) | done: two runs with the simulation, all criteria met in both. Largest error 92 mm and 1.04°, nothing lost across two pauses of 10 s, whole scan p95 9.9 ms, 12 of 12 saves complete. See "Live operation in Gazebo" |
+| 28 | accuracy on a long closed loop (P0.5 gate) | done: 169 m through a warehouse, one attempt, 17.0 mm against a limit of 121.9 mm. See "Accuracy on a long closed loop" |
 
 **Differences from `ros1-ref` so far:**
 
@@ -238,7 +239,7 @@ versions together.
 | D9 | publishers and subscribers keep upstream's topics and depths (reliable, volatile) | match the recorded bag's QoS |
 | D10 | parameter names with `.` instead of `/` (`common.lid_topic`), read once at start by `declare_parameter` | ROS 2 parameter naming |
 | D10 | parameter names with `.` instead of `/` stay as in the YAML sections; `husky_sim.yaml` gains the `/**: ros__parameters:` wrapper and decimal points on values read as `double` or `float` (`blind`, `fov_degree`, `extrinsic_R`, `z_tollerance`, `rotation_tollerance`, `globalMapVisualizationPoseDensity`) | rclcpp refuses an integer for a floating-point parameter |
-| D12 | XML launch: parameters inside `<node>`; `use_sim_time` a node parameter set from a launch argument (default `true`); no RViz until an RViz 2 config exists; the `velodyne16` launch and config stay in ROS 1 format (not ported) | ROS 2 launch |
+| D12 | XML launch: parameters inside `<node>`; `use_sim_time` a node parameter set from a launch argument (default `true`); no RViz until an RViz 2 config exists; the `velodyne16` launch and config stay in ROS 1 format (not ported, not usable here; to be removed with the next change) | ROS 2 launch |
 | D11 | TF through `tf2_ros::TransformBroadcaster` created on the node | `tf` does not exist in ROS 2 |
 | D13 | `ikd_Tree` and `preprocess` installed as shared libraries next to the executable | ROS 2 runs from the install space |
 | D14 | ROS handles released and `rclcpp::shutdown()` called on every exit path | otherwise the process aborts in Zenoh after `main` returns |
@@ -360,10 +361,46 @@ build, each with a straight line, a full turn in place, the way back and a circl
 | scans waiting | 5 | 1 | 1 |
 | saves complete and consistent, one of them still being written at Ctrl-C | 6 | 6 | 6 |
 
-- **What this does not show:** other worlds, terrain or LiDARs, long drives, the component in a container, GNSS. The plane test (D51) was chosen
-  with recordings of the same drive and world.
+- **What this does not show:** live operation in other worlds, on other terrain, with other LiDARs or for longer than 77 s, the component in a
+  container, GNSS. The plane test (D51) was chosen with recordings of the same drive and world. A longer drive in another world: next paragraph, as a replay.
 - **A time reset of the simulation is not supported.** After a reset in Gazebo, restart the node. Pausing is fine.
 - A save that inserts a loop moves the current pose by the correction (15 and 16 mm in these runs), and the next scan by some more millimetres (10 and 6 mm).
+
+**Accuracy on a long closed loop** (P0.5 gate, 2026-12-30). Replay of a recording from Gazebo: 169.0 m in 395 s at 0.5 m/s through a
+warehouse, eight turns in place, back at the start and a second time through the middle aisle. Error = RMS position error of `base_link` at the
+keyframes after rigid alignment. The limit was written down before the only run: ROS 1 + 100 mm.
+
+| | Limit | ROS 1 (`ros1-ref`) | ROS 2 |
+|---|---|---|---|
+| **219 keyframes, RMS** | below 121.9 mm | 21.9 mm | **17.0 mm** |
+| 219 keyframes, largest | - | 45.4 mm | 30.5 mm |
+| all 3,949 outputs, RMS / largest | - | 21.6 / 54.0 mm | 17.9 / 35.5 mm |
+| all outputs from the first pose, no alignment, largest / end | - | 105.2 / 22.3 mm | 72.9 / 23.0 mm |
+| heading error from the first pose, largest | - | 0.20° | 0.16° |
+| loops accepted | - | 64 | 64 |
+
+- One run each, so the smaller number of ROS 2 is no proof of an improvement.
+- **It does not show what loop closure is worth:** the drift was already small, the graph moved no keyframe by more than 23 mm.
+- Simulation, one LiDAR, flat ground, indoor. Forest, uneven ground and real data are open.
+
+**Rebuild and check the reference.** The checksums only appear with exactly these folders, because the source path is compiled into the
+library (`ROOT_DIR`); the estimate does not depend on it.
+
+```shell
+# host
+mkdir -p ~/ref_ws/src ~/ref_runs && cd ~/ref_ws/src
+git clone <this repository> fast_lio_sam && git -C fast_lio_sam checkout ros2-reference
+docker run --rm -it --cpuset-cpus=0-15 -v ~/ref_ws:/home/dev/ws -v ~/ref_runs:/r -v <results folder>:/results:ro ros_docker:kilted-zenoh
+# container
+source /opt/ros/kilted/setup.bash && cd ~/ws && colcon build --packages-select fast_lio_sam
+colcon test --packages-select fast_lio_sam && colcon test-result --test-result-base build/fast_lio_sam
+sha256sum install/fast_lio_sam/lib/fast_lio_sam/fastlio_sam_mapping install/fast_lio_sam/lib/lib{fast_lio_sam_ros,ikd_Tree}.so
+source install/setup.bash && src/fast_lio_sam/tools/replay_ros2.sh /results/bags/p0.5/smoke_loop_A /r/check_1
+python3 src/fast_lio_sam/tools/compare_runs_ros2.py /results/fast_lio_sam/p0.5/phase3/3.12/runs/W_2 /r/check_1
+```
+
+Expected: 0 warnings; 168 tests (150 unit tests and the 18 programs that hold them); `43e744f8…`, `78c4c538…`, `377baafa…`; `nominal`; IDENTICAL.
+Image `sha256:ea23fb5e713f…`. A newly built image can contain newer packages and then gives other checksums.
 
 **GNSS input (optional, off by default).** The node was last run with GNSS messages in P0.5 3.10, on one
 synthetic drive, with the same result as before 3.5; since then compiled and unit-tested only. Accuracy with a real
@@ -474,10 +511,11 @@ intensities are not checked; validating them against real drivers is a future co
 - **Heading at the start of a turn in place** (found in the first live run, 2026-12-28; the live run stays recorded as failed). Before D51, the estimate
   stayed behind for about 2 s and lost 28 to 41° in the `smoke_test` world, without a message. First wrong scan traced: 140 of 783 matches,
   ground points 31 m away whose map points lie on a line, made the whole wrong correction, together with a height pattern of the simulated
-  LiDAR that turns with the robot. D51 prevents this in replays; the live acceptance is still to come. The root cause is formally "not established"
+  LiDAR that turns with the robot. D51 prevents this in replays, in two live runs (P0.5 3.15) and in the eight turns of the long loop. The root cause is formally "not established"
   (two of four conditions set beforehand were not fully met).
 - **Limits of the plane test (D51):**
-  - More heading drift *before* the turn, at standstill and on the first straight drive: 0.5 to 1.0° instead of 0.1 to 0.2°. Cause not examined.
+  - More heading drift *before* the turn, at standstill and on the first straight drive: 0.5 to 1.0° instead of 0.1 to 0.2° in the
+    `smoke_test` world. Cause not examined. Not seen in the warehouse (0.01°).
   - It refuses lines but does not confirm planes: points that are equally thick around the line pass, although their normal is arbitrary.
   - **The local map must not be too dense.** The limit is fixed, the spread grows with the square of the point distance. On a regular grid,
     good planes start to be refused at 0.15 m, and below 0.106 m all are. Keep `filter_size_map` at 0.2 m or more (default 0.5 m; the node does not check it).
