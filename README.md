@@ -221,6 +221,7 @@ versions together.
 | 24 | plane test for map points on a line (P0.5 3.17) | done: `FitPlane` refuses five map points that could lie on a line (D51). 143 unit tests; five replays IDENTICAL to the validated scratch version. New reference runs `P_1`–`P_3` beside `T_1`–`T_3` |
 | 25 | correct saving (P0.5 3.12) | done: attitudes, front-end poses, answer of `/save_pose`, save directory, poses and map of one state (D52–D55). 146 unit tests, 29 save cases. New reference runs `W_2`–`W_4` beside `P_1`–`P_3`: only the declared differences in two pose files. Three `/save_map` calls while driving: every set consistent and complete for its own moment |
 | 26 | executor, callback groups, component (P0.5 3.11) | done: `CallbackGate`; two callback groups and two executor threads, orderly closing, answers sent by the node itself (D56–D60); component (D61); `main` waits for the signal thread (D62). 150 unit tests. 17 replays, program and both containers, IDENTICAL to `W_2`. 41 closing cases, 26 with a failing or late answer, 600 nodes closed under load. Response compared with before: median 7.3 instead of 7.5 ms, p95 9.2 instead of 9.6 ms; CPU time 9 % and peak memory 17 % lower. ThreadSanitizer: see "Known issues" |
+| 27 | live acceptance in Gazebo (P0.5 3.15) | done: two runs with the simulation, all criteria met in both. Largest error 92 mm and 1.04°, nothing lost across two pauses of 10 s, whole scan p95 9.9 ms, 12 of 12 saves complete. See "Live operation in Gazebo" |
 
 **Differences from `ros1-ref` so far:**
 
@@ -339,6 +340,31 @@ compared or reported.
 
 Load it once per process: `Log/mat_pre.txt` is one fixed file. There is no launch file for it in the package.
 
+**Live operation in Gazebo** (P0.5 3.15; the simulation is a package of the parent workspace):
+
+```shell
+ros2 launch uwb_cslam_sim sim.launch.xml            # simulation, starts the Zenoh router too; gui:=false without window
+ros2 launch fast_lio_sam mapping_husky_sim.launch.xml       # second shell, while the robot stands still
+```
+
+Let the robot stand still for some seconds after the start of the node: the IMU initialisation needs it. Two runs of 77 s with the final
+build, each with a straight line, a full turn in place, the way back and a circle; estimate from the start pose, no alignment:
+
+| | Limit | Run 1 | Run 2 |
+|---|---|---|---|
+| largest error of all outputs | 300 mm, 5° | 90 mm, 0.97° | 92 mm, 1.04° |
+| full turn in place, turned angle | 3.6° | -0.08° | -0.15° |
+| error at the end | 1 m, 5° | 39 mm, 0.37° | 42 mm, 0.44° |
+| scans and IMU samples lost, also across two pauses of the simulation (10 s each) | 0 | 0 | 0 |
+| processing of a whole scan, p95 / largest | 100 ms | 9.6 / 47 ms | 9.9 / 48 ms |
+| scans waiting | 5 | 1 | 1 |
+| saves complete and consistent, one of them still being written at Ctrl-C | 6 | 6 | 6 |
+
+- **What this does not show:** other worlds, terrain or LiDARs, long drives, the component in a container, GNSS. The plane test (D51) was chosen
+  with recordings of the same drive and world.
+- **A time reset of the simulation is not supported.** After a reset in Gazebo, restart the node. Pausing is fine.
+- A save that inserts a loop moves the current pose by the correction (15 and 16 mm in these runs), and the next scan by some more millimetres (10 and 6 mm).
+
 **GNSS input (optional, off by default).** The node was last run with GNSS messages in P0.5 3.10, on one
 synthetic drive, with the same result as before 3.5; since then compiled and unit-tested only. Accuracy with a real
 receiver is not measured. What to know before using it (upstream behaviour unless a D number is given):
@@ -368,7 +394,7 @@ file `Log/mat_pre.txt` are fixed. Several robots at once are therefore not suppo
 |---|---|
 | `python3 tools/start_check_ros2.py BAG RUN_DIR` | checks a replay against the bag's LiDAR headers only: one `/Odometry` per scan from the 4th on, stamped header + 1 µs, in order, none missing, extra or duplicated; one `mat_pre.txt` line per output; the node subscribes to the LiDAR, IMU and `/clock` topics (optionally `/parameter_events` and `/tf_static`) and nothing else. `RUN_DIR` holds `outputs/` (recorded bag), `Log/mat_pre.txt` and `node_info.txt`. Writes `RUN_DIR/start_check.json`; exit 0 nominal, 1 startup failure, 2 check not possible (unreadable bag, unusable LiDAR input). The first-output scan (3) and the 1 µs offset are validated only for variant-A bags from `adapt_sim_bag.py` with `husky_sim.yaml` |
 | `python3 tools/replay_ready_ros2.py LOG TIMEOUT_S` | readiness gate for a player started with `--start-paused`: polls the graph until `/laserMapping` alone (besides the recorder) subscribes to the LiDAR, IMU and `/clock` topics of `/rosbag2_player`, the recorder subscribes to the four output topics of `/laserMapping`, and every pair has compatible QoS; then resumes the player once and checks it is no longer paused. Readiness seen after the deadline never resumes. Discovery only: delivery is shown afterwards by the start check. Writes `LOG` (JSON, every poll); exit 0 resumed, 1 not ready in time, 2 invalid `TIMEOUT_S` (finite, > 0) |
-| `tools/replay_ros2.sh BAG RUN_DIR` | one replay end to end: preconditions (new `RUN_DIR`, usable bag, empty and writable `~/out`, U9), router, node, recorder, paused player, readiness gate; then bounded waits for the player's own exit (status 0), exactly one `mat_pre.txt` line per expected output, and loop work quiet for 3 s; the two save calls (bounded, all four files present); recorder, node and router stopped by SIGINT (a SIGKILL after 30 s counts as a failure); node's files copied into `RUN_DIR` and checked; start check. `RUN_DIR/stage.txt` lists every stage, `result.txt` the verdict; exit 0 nominal, 1 run failure (first reason kept, shutdown always done), 2 tool or input error. CPU affinity is set outside (`docker run --cpuset-cpus=0-15`) |
+| `tools/replay_ros2.sh BAG RUN_DIR` | one replay end to end: preconditions (new `RUN_DIR`, usable bag, empty and writable `~/out`, U9), checksums of the program and its two libraries in `RUN_DIR/binary_sha256.txt` (one missing: exit 2), router, node, recorder, paused player, readiness gate; then bounded waits for the player's own exit (status 0), exactly one `mat_pre.txt` line per expected output, and loop work quiet for 3 s; the two save calls (bounded, all four files present); recorder, node and router stopped by SIGINT (a SIGKILL after 30 s counts as a failure); node's files copied into `RUN_DIR` and checked; start check. `RUN_DIR/stage.txt` lists every stage, `result.txt` the verdict; exit 0 nominal, 1 run failure (first reason kept, shutdown always done), 2 tool or input error. CPU affinity is set outside (`docker run --cpuset-cpus=0-15`) |
 | `python3 tools/compare_runs_ros2.py REF RUN [RUN ...]` | regression comparison of replay runs (directories from `replay_ros2.sh`) against a reference run: files byte for byte, in two classes. Mandatory: the 6 saved files, `Log/mat_pre.txt`, `params.yaml`, `node_info.txt` and `result.txt`; missing in the reference or in both gives exit 2, missing in a run one DIFF. Optional diagnostics: `out/gnss_pose.txt` and the other 4 `Log` files; absent in both counts as the same, present in only one is a DIFF. Empty files are compared like any other; `/Odometry`, `/path` and `fast_lio_sam/path_update` from the recorded `outputs/` as deserialised fields in order, floats compared bit for bit (raw bytes are not compared: the serialiser's alignment padding differs between identical runs); the decisive loop marker, i.e. the last `loop_closure_constraints` message received before the save (`loops_quiet` in `stage.txt`), deserialised, and its loop edges as keyframe index pairs, matched exactly against the last `path_update` before the save (the marker stream itself is asynchronous; its message count is printed as INFO only); the loop lines of `launch.log` (`Find loop`, `loopNoiseQueue` at detection, `ISAM2 Update` after an insertion) without process prefix, level and timestamp. The whole message `ISMA2 Update` (spelling until P0.5 3.12) counts as `ISAM2 Update`; no other text is changed. Before the save, the detection lines (loop thread) and the updates (estimator) are each compared in order, because the order between the two threads depends on timing; it is printed as INFO only. From the save on, all lines are compared in one order. Prints one `SAME`/`DIFF` line per item and a verdict per run; exit 0 every run identical, 1 a difference listed, 2 the reference cannot be used (not a directory, a mandatory file missing, unreadable bag, no `loops_quiet` line, no marker or `path_update` before the save); a run that cannot be read is one DIFF |
 
 **Input validation limit:** the finite-value check on LiDAR points covers XYZ only. Point times and
@@ -431,8 +457,7 @@ intensities are not checked; validating them against real drivers is a future co
 - After a save that inserts a loop, the filter keeps its velocity (world frame, so its direction is off by the
   correction rotation), gravity and covariance; this matches upstream's own correction at a loop keyframe.
   Continued mapping after such a save was checked in one replay (`smoke_loop_A`, 79 scans afterwards, finite,
-  no step outside the reference's spread). Repeated saves during mapping and live Gazebo operation are not
-  validated.
+  no step outside the reference's spread) and in two live runs with six saves each (P0.5 3.15).
 - The flush for a save runs on the estimator thread between two scans, whichever thread the services use (from 3.9).
 - **An answer that could not be sent is lost** (D60). The client gets no message about it, so it needs its own time limit;
   the log of the node says whether the save succeeded.
