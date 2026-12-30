@@ -23,15 +23,14 @@ written for ROS 1. The method is that of the original; the code has been restruc
 flowchart TD
   L[LiDAR scan] --> P[Preprocessing]
   I[IMU samples] --> F
-  P --> F["LiDAR-inertial filter<br/>deskewing, scan matching"]
-  F <--> M["Local map<br/>ikd-Tree"]
-  F ==> O1(["Odometry and TF<br/>at every scan"])
+  P --> F["LiDAR-inertial filter<br/>scan to local map"]
+  F ==> O1(["Odometry, TF<br/>every scan"])
   F --> K[Keyframes]
   K --> C["Loop closure<br/>search, ICP"]
   K --> G["Pose graph<br/>iSAM2"]
   C --> G
-  G -. corrected poses .-> F
-  G ==> O2(["Optimized trajectory<br/>and map"])
+  G -. correction .-> F
+  G ==> O2(["Optimized<br/>trajectory, map"])
 ```
 
 There are two results. The **odometry** is available at every scan and can jump when a loop is closed. The **optimized trajectory and map** consist of the keyframes; older poses still improve with
